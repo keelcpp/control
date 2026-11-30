@@ -133,7 +133,7 @@ Result<TransferFunction> ss2tf(
 
     Array<f64> coeff(n + 1, 0.0, alloc);
     coeff[0] = 1.0;
-    Array<f64> num_acc(n, 0.0, alloc);
+    Array<f64> num_acc(n, 0.0, sa);
 
     {
         f64 cb = 0.0;
@@ -188,7 +188,7 @@ Result<TransferFunction> ss2tf(
             tf.num[k + 1] += num_acc[k];
         }
     } else {
-        tf.num = keel::move(num_acc);
+        tf.num = Array<f64>::from(num_acc.as_ref(), alloc);
     }
     tf.den = keel::move(coeff);
     return tf;
