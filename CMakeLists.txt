@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.21)
 project(keel_control VERSION 0.1.0 LANGUAGES CXX)
 
 option(KEEL_CONTROL_NO_EXCEPTIONS_RTTI "Compile keel_control without C++ exceptions and RTTI" OFF)
@@ -18,7 +18,7 @@ if(NOT TARGET keel::keel)
     FetchContent_Declare(
         keel
         GIT_REPOSITORY https://github.com/keelcpp/keel.git
-        GIT_TAG        cb3ae76d5e77343d164c51ddd2240ed1b891df9c
+        GIT_TAG        [main 09b2db0] Standardize keel core API 1.0  16 files changed, 202 insertions(+), 229 deletions(-) PUSHED keel -> 09b2db03456bb1ca0f59d2fdd08c4ba3b3ed7623 09b2db03456bb1ca0f59d2fdd08c4ba3b3ed7623
     )
     FetchContent_MakeAvailable(keel)
 endif()
@@ -41,7 +41,7 @@ if(NOT TARGET keel::poly)
     FetchContent_Declare(
         keel_poly
         GIT_REPOSITORY https://github.com/keelcpp/poly.git
-        GIT_TAG        7fd2f737d4f3a8fa52a6e5bcede291993c122d31
+        GIT_TAG        [main a662ca7] Standardize keel::poly API 1.0 and update upstream GIT_TAG  4 files changed, 278 insertions(+), 145 deletions(-) PUSHED poly -> a662ca79943a5a7d5e61aa8070b8c21eba239be9 a662ca79943a5a7d5e61aa8070b8c21eba239be9
     )
     FetchContent_MakeAvailable(keel_poly)
 endif()
@@ -64,7 +64,7 @@ if(NOT TARGET keel::linalg)
     FetchContent_Declare(
         keel_linalg
         GIT_REPOSITORY https://github.com/keelcpp/linalg.git
-        GIT_TAG        ddf5c96e83ede5ef644796a3bd22f8cc34c49a44
+        GIT_TAG        [main 2f86099] Standardize keel::linalg API 1.0 and update upstream GIT_TAG  13 files changed, 489 insertions(+), 184 deletions(-) PUSHED linalg -> 2f86099602b2084156c34ee38f41dc912adfdfac 2f86099602b2084156c34ee38f41dc912adfdfac
     )
     FetchContent_MakeAvailable(keel_linalg)
 endif()

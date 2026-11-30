@@ -93,20 +93,26 @@ bool subspace_to_x(ArrayRef<f64> s, usize n, MutMatRef<f64> x_out, Allocator* sc
 
     Array<f64> lhs(n * n, 0.0, scratch_alloc);
     Array<f64> rhs(n * n, 0.0, scratch_alloc);
-    (void)keel::linalg::matmul(
-        w1_mat,
-        w1_mat,
-        MutMatRef<f64>(lhs.as_mut_ref(), n, n),
-        keel::linalg::MatrixTranspose::Trans,
-        keel::linalg::MatrixTranspose::NoTrans
-    );
-    (void)keel::linalg::matmul(
-        w1_mat,
-        w2_mat,
-        MutMatRef<f64>(rhs.as_mut_ref(), n, n),
-        keel::linalg::MatrixTranspose::Trans,
-        keel::linalg::MatrixTranspose::NoTrans
-    );
+    if (!keel::linalg::matmul(
+             w1_mat,
+             keel::linalg::MatrixTranspose::Trans,
+             w1_mat,
+             keel::linalg::MatrixTranspose::NoTrans,
+             MutMatRef<f64>(lhs.as_mut_ref(), n, n)
+         )
+             .is_ok()) {
+        return false;
+    }
+    if (!keel::linalg::matmul(
+             w1_mat,
+             keel::linalg::MatrixTranspose::Trans,
+             w2_mat,
+             keel::linalg::MatrixTranspose::NoTrans,
+             MutMatRef<f64>(rhs.as_mut_ref(), n, n)
+         )
+             .is_ok()) {
+        return false;
+    }
     if (!detail::solve_square_in_place(
              MutMatRef<f64>(lhs.as_mut_ref(), n, n),
              MutMatRef<f64>(rhs.as_mut_ref(), n, n),
@@ -185,16 +191,16 @@ Error care(
             return Error{ErrorCode::Singular};
         }
         Array<f64> ri_bt(m * n, 0.0, sa);
-        (void)keel::linalg::matmul(
+        KEEL_TRY(keel::linalg::matmul(
             MatRef<f64>(ri.as_ref(), m, m),
-            b,
-            MutMatRef<f64>(ri_bt.as_mut_ref(), m, n),
             keel::linalg::MatrixTranspose::NoTrans,
-            keel::linalg::MatrixTranspose::Trans
-        );
-        (void)keel::linalg::matmul(
+            b,
+            keel::linalg::MatrixTranspose::Trans,
+            MutMatRef<f64>(ri_bt.as_mut_ref(), m, n)
+        ));
+        KEEL_TRY(keel::linalg::matmul(
             b, MatRef<f64>(ri_bt.as_ref(), m, n), MutMatRef<f64>(gbr.as_mut_ref(), n, n)
-        );
+        ));
     }
 
     const usize k = 2 * n;
@@ -217,16 +223,16 @@ Error care(
 
     if (!g_out.empty() && m > 0) {
         Array<f64> bt_x(m * n, 0.0, sa);
-        (void)keel::linalg::matmul(
+        KEEL_TRY(keel::linalg::matmul(
             b,
-            x_out.as_ref(),
-            MutMatRef<f64>(bt_x.as_mut_ref(), m, n),
             keel::linalg::MatrixTranspose::Trans,
-            keel::linalg::MatrixTranspose::NoTrans
-        );
-        (void)keel::linalg::matmul(
+            x_out.as_ref(),
+            keel::linalg::MatrixTranspose::NoTrans,
+            MutMatRef<f64>(bt_x.as_mut_ref(), m, n)
+        ));
+        KEEL_TRY(keel::linalg::matmul(
             MatRef<f64>(ri.as_ref(), m, m), MatRef<f64>(bt_x.as_ref(), m, n), g_out
-        );
+        ));
     }
     return Error::ok();
 }
@@ -260,16 +266,16 @@ Error dare(
             return Error{ErrorCode::Singular};
         }
         Array<f64> ri_bt(m * n, 0.0, sa);
-        (void)keel::linalg::matmul(
+        KEEL_TRY(keel::linalg::matmul(
             MatRef<f64>(ri.as_ref(), m, m),
-            b,
-            MutMatRef<f64>(ri_bt.as_mut_ref(), m, n),
             keel::linalg::MatrixTranspose::NoTrans,
-            keel::linalg::MatrixTranspose::Trans
-        );
-        (void)keel::linalg::matmul(
+            b,
+            keel::linalg::MatrixTranspose::Trans,
+            MutMatRef<f64>(ri_bt.as_mut_ref(), m, n)
+        ));
+        KEEL_TRY(keel::linalg::matmul(
             b, MatRef<f64>(ri_bt.as_ref(), m, n), MutMatRef<f64>(gbr.as_mut_ref(), n, n)
-        );
+        ));
     }
 
     // Symplectic pencil M - lambda * L with M = [A, 0; -Q, I], L = [I, G; 0, A^T].
@@ -311,14 +317,14 @@ Error dare(
     if (!g_out.empty() && m > 0) {
         Array<f64> xb(n * m, 0.0, sa);
         Array<f64> bt_xb(m * m, 0.0, sa);
-        (void)keel::linalg::matmul(x_out.as_ref(), b, MutMatRef<f64>(xb.as_mut_ref(), n, m));
-        (void)keel::linalg::matmul(
+        KEEL_TRY(keel::linalg::matmul(x_out.as_ref(), b, MutMatRef<f64>(xb.as_mut_ref(), n, m)));
+        KEEL_TRY(keel::linalg::matmul(
             b,
-            MatRef<f64>(xb.as_ref(), n, m),
-            MutMatRef<f64>(bt_xb.as_mut_ref(), m, m),
             keel::linalg::MatrixTranspose::Trans,
-            keel::linalg::MatrixTranspose::NoTrans
-        );
+            MatRef<f64>(xb.as_ref(), n, m),
+            keel::linalg::MatrixTranspose::NoTrans,
+            MutMatRef<f64>(bt_xb.as_mut_ref(), m, m)
+        ));
 
         Array<f64> lhs(m * m, 0.0, sa);
         for (usize j = 0; j < m; ++j) {
@@ -329,16 +335,16 @@ Error dare(
 
         Array<f64> bt_x(m * n, 0.0, sa);
         Array<f64> bt_xa(m * n, 0.0, sa);
-        (void)keel::linalg::matmul(
+        KEEL_TRY(keel::linalg::matmul(
             b,
-            x_out.as_ref(),
-            MutMatRef<f64>(bt_x.as_mut_ref(), m, n),
             keel::linalg::MatrixTranspose::Trans,
-            keel::linalg::MatrixTranspose::NoTrans
-        );
-        (void)keel::linalg::matmul(
+            x_out.as_ref(),
+            keel::linalg::MatrixTranspose::NoTrans,
+            MutMatRef<f64>(bt_x.as_mut_ref(), m, n)
+        ));
+        KEEL_TRY(keel::linalg::matmul(
             MatRef<f64>(bt_x.as_ref(), m, n), a, MutMatRef<f64>(bt_xa.as_mut_ref(), m, n)
-        );
+        ));
 
         if (!detail::solve_square_in_place(
                  MutMatRef<f64>(lhs.as_mut_ref(), m, m),

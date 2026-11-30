@@ -98,10 +98,12 @@ template <typename T>
 
     ArenaTemp scratch = keel::get_scratch(alloc);
     Allocator* sa = scratch.allocator();
-    const f64 anorm = keel::linalg::matrix_norm(a.as_ref(), keel::linalg::MatrixNorm::One, sa);
-    if (!keel::is_finite(anorm) || anorm == 0.0) {
+    const Result<f64> anorm_res =
+        keel::linalg::matrix_norm(a.as_ref(), keel::linalg::MatrixNorm::One, sa);
+    if (!anorm_res.is_ok() || !keel::is_finite(anorm_res.value()) || anorm_res.value() == 0.0) {
         return Error{ErrorCode::Singular};
     }
+    const f64 anorm = anorm_res.value();
 
     Array<i32> piv(n, 0, sa);
     Error err = keel::linalg::lu_factor(a, piv.as_mut_ref());

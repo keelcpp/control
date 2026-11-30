@@ -137,14 +137,27 @@ Error damp(
     return Error::ok();
 }
 
-c64 evalfr_tf(ArrayRef<f64> num, ArrayRef<f64> den, f64 w, f64 ts) noexcept {
+Result<c64> evalfr_tf(ArrayRef<f64> num, ArrayRef<f64> den, f64 w, f64 ts) noexcept {
+    if (num.empty() || den.empty() || !keel::is_finite(w) || !keel::is_finite(ts)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    for (usize i = 0; i < num.size(); ++i) {
+        if (!keel::is_finite(num[i])) return Error{ErrorCode::InvalidArgument};
+    }
+    bool any_nz_den = false;
+    for (usize i = 0; i < den.size(); ++i) {
+        if (!keel::is_finite(den[i])) return Error{ErrorCode::InvalidArgument};
+        if (den[i] != 0.0) any_nz_den = true;
+    }
+    if (!any_nz_den) {
+        return Error{ErrorCode::InvalidArgument};
+    }
     const c64 s = freq_point(w, ts);
     const c64 nv = horner_c64(num, s);
     const c64 dv = horner_c64(den, s);
     if (dv == c64(0.0, 0.0)) {
         if (nv == c64(0.0, 0.0)) {
-            const f64 nan = Limits<f64>::quiet_nan();
-            return c64(nan, nan);
+            return Error{ErrorCode::InvalidArgument};
         }
         return c64(Limits<f64>::infinity(), 0.0);
     }
@@ -162,7 +175,7 @@ Error freqresp_tf(
         return Error{ErrorCode::InvalidArgument};
     }
     for (usize i = 0; i < w.size(); ++i) {
-        h_out[i] = evalfr_tf(num, den, w[i], ts);
+        KEEL_TRY_ASSIGN(h_out[i], evalfr_tf(num, den, w[i], ts));
     }
     return Error::ok();
 }
@@ -261,7 +274,7 @@ Error bode_tf(
         const f64 b0 = first_nz(num, in_idx);
         const f64 a0 = first_nz(den, id_idx);
         if (b0 != 0.0 && a0 != 0.0) {
-            auto poly_phase_at = [&](ArrayRef<f64> c, usize start, f64 w0) -> f64 {
+            auto poly_phase_at = [&](ArrayRef<f64> c, usize start, f64 w0) -> Result<f64> {
                 usize end = c.size();
                 usize q = 0;
                 while (end > start + 1 && c[end - 1] == 0.0) {
@@ -272,8 +285,8 @@ Error bode_tf(
                 if (end - start <= 1) {
                     return ang;
                 }
-                const Array<c64> rts =
-                    keel::poly::roots(c.slice(start, end - start), scratch.allocator());
+                KEEL_TRY_ASSIGN(const Array<c64> rts,
+                                keel::poly::roots(c.slice(start, end - start), scratch.allocator()));
                 for (usize k = 0; k < rts.size(); ++k) {
                     const c64 r = rts[k];
                     if (keel::abs(r.imag()) <= 1e-9 * keel::max(1.0, keel::abs(r.real()))) {
@@ -286,8 +299,9 @@ Error bode_tf(
                 return ang;
             };
             const f64 k_gain = b0 / a0;
-            phi0 = (k_gain < 0.0 ? 180.0 : 0.0) + poly_phase_at(num, in_idx, w[0]) -
-                   poly_phase_at(den, id_idx, w[0]);
+            KEEL_TRY_ASSIGN(const f64 ph_num, poly_phase_at(num, in_idx, w[0]));
+            KEEL_TRY_ASSIGN(const f64 ph_den, poly_phase_at(den, id_idx, w[0]));
+            phi0 = (k_gain < 0.0 ? 180.0 : 0.0) + ph_num - ph_den;
             has_phi0 = keel::is_finite(phi0);
         }
     }
@@ -295,7 +309,7 @@ Error bode_tf(
     f64 prev = 0.0;
     bool has_prev = false;
     for (usize i = 0; i < w.size(); ++i) {
-        const c64 h = evalfr_tf(num, den, w[i], ts);
+        KEEL_TRY_ASSIGN(const c64 h, evalfr_tf(num, den, w[i], ts));
         mag_out[i] = keel::abs(h);
         f64 ph = (keel::is_finite(h.real()) && keel::is_finite(h.imag()))
                      ? (keel::arg(h) * kRadToDeg)
@@ -326,7 +340,7 @@ Error nyquist_tf(
         return Error{ErrorCode::InvalidArgument};
     }
     for (usize i = 0; i < w.size(); ++i) {
-        const c64 h = evalfr_tf(num, den, w[i], ts);
+        KEEL_TRY_ASSIGN(const c64 h, evalfr_tf(num, den, w[i], ts));
         re_out[i] = h.real();
         im_out[i] = h.imag();
     }
@@ -368,7 +382,7 @@ Error rlocus_tf(
         for (usize i = 0; i < den.size(); ++i) {
             cpoly[i] = den[i] + k * num_aligned[i];
         }
-        const Array<c64> rts = keel::poly::roots(cpoly.as_ref(), sa);
+        KEEL_TRY_ASSIGN(const Array<c64> rts, keel::poly::roots(cpoly.as_ref(), sa));
         for (usize j = 0; j < n; ++j) {
             roots_out(row, j) = (j < rts.size()) ? rts[j] : c64(0.0, 0.0);
         }
@@ -383,7 +397,7 @@ Result<MarginResult> margin_from_bode(
     Allocator* alloc
 ) {
     const usize n = w.size();
-    if (mag.size() < n || phase_deg.size() < n) {
+    if (mag.size() != n || phase_deg.size() != n) {
         return Error{ErrorCode::InvalidArgument};
     }
     const CrossHit pc = find_first_crossing(w, phase_deg, -180.0);
@@ -430,11 +444,11 @@ Result<AllMarginResult> allmargin_tf(ArrayRef<f64> num, ArrayRef<f64> den, Alloc
         bool has_mag = false;
         f64 min_m = 0.0;
         f64 max_m = 0.0;
-        auto add_roots = [&](ArrayRef<f64> c) {
+        auto add_roots = [&](ArrayRef<f64> c) -> Error {
             if (c.size() < 2) {
-                return;
+                return Error::ok();
             }
-            const Array<c64> rts = keel::poly::roots(c, sa);
+            KEEL_TRY_ASSIGN(const Array<c64> rts, keel::poly::roots(c, sa));
             for (usize i = 0; i < rts.size(); ++i) {
                 const f64 m = keel::abs(rts[i]);
                 if (m > 1e-9 && keel::is_finite(m)) {
@@ -448,9 +462,10 @@ Result<AllMarginResult> allmargin_tf(ArrayRef<f64> num, ArrayRef<f64> den, Alloc
                     }
                 }
             }
+            return Error::ok();
         };
-        add_roots(num);
-        add_roots(den_s);
+        KEEL_TRY(add_roots(num));
+        KEEL_TRY(add_roots(den_s));
         if (has_mag) {
             wlo = min_m * 1e-3;
             whi = max_m * 1e3;
@@ -540,7 +555,7 @@ Result<AllMarginResult> allmargin_tf(ArrayRef<f64> num, ArrayRef<f64> den, Alloc
     }
     const ArrayRef<f64> cl_trim = strip_leading(cl.as_ref());
     if (cl_trim.size() >= 2) {
-        const Array<c64> rts = keel::poly::roots(cl_trim, sa);
+        KEEL_TRY_ASSIGN(const Array<c64> rts, keel::poly::roots(cl_trim, sa));
         for (usize i = 0; i < rts.size(); ++i) {
             if (rts[i].real() >= -1e-9) {
                 stable = false;

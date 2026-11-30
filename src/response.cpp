@@ -172,10 +172,10 @@ Error simulate_siso(
         return Error{ErrorCode::InvalidArgument};
     }
     const usize n = a.rows();
-    if (b.size() < n || c.size() < n || u.size() < n_steps || y_out.size() < n_steps) {
+    if (b.size() != n || c.size() != n || u.size() != n_steps || y_out.size() < n_steps) {
         return Error{ErrorCode::InvalidArgument};
     }
-    if (!x0.empty() && x0.size() < n) {
+    if (!x0.empty() && x0.size() != n) {
         return Error{ErrorCode::InvalidArgument};
     }
     const bool want_traj = !x_traj_out.empty();
@@ -428,7 +428,7 @@ Error simulate_mimo(
 
 Result<StepInfo> step_info(ArrayRef<f64> t, ArrayRef<f64> y) noexcept {
     const usize n = t.size();
-    if (n < 2 || y.size() < n) {
+    if (n < 2 || y.size() != n) {
         return Error{ErrorCode::InvalidArgument};
     }
     for (usize i = 0; i < n; ++i) {

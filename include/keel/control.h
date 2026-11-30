@@ -158,20 +158,33 @@ struct StateSpace {
     Array<f64> c;
     f64 d = 0.0;
 
-    [[nodiscard]] MatRef<f64> a_mat() const noexcept {
+    StateSpace() noexcept = default;
+    explicit StateSpace(Allocator* alloc) noexcept : a(alloc), b(alloc), c(alloc) {}
+    StateSpace(usize n_in, Array<f64> a_in, Array<f64> b_in, Array<f64> c_in, f64 d_in) noexcept
+        : n(n_in), a(keel::move(a_in)), b(keel::move(b_in)), c(keel::move(c_in)), d(d_in) {}
+
+    [[nodiscard]] MatRef<f64> a_view() const noexcept KEEL_LIFETIMEBOUND {
         return n > 0 ? MatRef<f64>(a.as_ref(), n, n) : MatRef<f64>{};
     }
-    [[nodiscard]] MatRef<f64> b_mat() const noexcept {
+    [[nodiscard]] MatRef<f64> b_view() const noexcept KEEL_LIFETIMEBOUND {
         return n > 0 ? MatRef<f64>(b.as_ref(), n, 1) : MatRef<f64>{};
     }
-    [[nodiscard]] MatRef<f64> c_mat() const noexcept {
+    [[nodiscard]] MatRef<f64> c_view() const noexcept KEEL_LIFETIMEBOUND {
         return n > 0 ? MatRef<f64>(c.as_ref(), 1, n) : MatRef<f64>{};
+    }
+    [[nodiscard]] MatRef<f64> d_view() const noexcept KEEL_LIFETIMEBOUND {
+        return MatRef<f64>(ArrayRef<f64>(&d, 1), 1, 1);
     }
 };
 
 struct TransferFunction {
     Array<f64> num;
     Array<f64> den;
+
+    TransferFunction() noexcept = default;
+    explicit TransferFunction(Allocator* alloc) noexcept : num(alloc), den(alloc) {}
+    TransferFunction(Array<f64> num_in, Array<f64> den_in) noexcept
+        : num(keel::move(num_in)), den(keel::move(den_in)) {}
 };
 
 /// Transfer function `(num, den)` (descending powers) -> controllable canonical SISO state-space.
@@ -336,7 +349,7 @@ struct StepInfo {
 ) noexcept;
 
 /// Evaluate SISO transfer function `H(s)` at `s = j*w` (`ts <= 0`) or `z = exp(j*w*ts)` (`ts > 0`).
-[[nodiscard]] c64 evalfr_tf(ArrayRef<f64> num, ArrayRef<f64> den, f64 w, f64 ts = 0.0) noexcept;
+[[nodiscard]] Result<c64> evalfr_tf(ArrayRef<f64> num, ArrayRef<f64> den, f64 w, f64 ts = 0.0) noexcept;
 
 /// Batch frequency response `H(w[i])` for a SISO transfer function.
 [[nodiscard]] Error freqresp_tf(
@@ -411,6 +424,15 @@ struct AllMarginResult {
     Array<f64> delay_margin;
     Array<f64> dm_frequency;
     bool stable = true;
+
+    AllMarginResult() noexcept = default;
+    explicit AllMarginResult(Allocator* alloc) noexcept
+        : gain_margin(alloc),
+          gm_frequency(alloc),
+          phase_margin(alloc),
+          pm_frequency(alloc),
+          delay_margin(alloc),
+          dm_frequency(alloc) {}
 };
 
 /// Exact bracket-and-bisect gain, phase, and delay margins + closed-loop stability of continuous SISO TF.

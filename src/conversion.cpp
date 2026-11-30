@@ -60,16 +60,16 @@ Result<StateSpace> tf2ss(ArrayRef<f64> num, ArrayRef<f64> den, Allocator* alloc)
         return out;
     }
 
-    // Controllable canonical form (column-major).
-    for (usize i = 0; i + 1 < n; ++i) {
-        out.a[(i + 1) * n + i] = 1.0;
-    }
+    // Controllable canonical form (column-major): first row has -a[1..n], subdiagonal has 1s, B = [1, 0, ...]^T.
     for (usize j = 0; j < n; ++j) {
-        out.a[j * n + (n - 1)] = -a[n - j];
+        out.a[j * n + 0] = -a[j + 1];
     }
-    out.b[n - 1] = 1.0;
-    for (usize k = 0; k < n; ++k) {
-        out.c[k] = b[n - k] - b[0] * a[n - k];
+    for (usize i = 0; i + 1 < n; ++i) {
+        out.a[i * n + (i + 1)] = 1.0;
+    }
+    out.b[0] = 1.0;
+    for (usize j = 0; j < n; ++j) {
+        out.c[j] = b[j + 1] - b[0] * a[j + 1];
     }
     return out;
 }
@@ -216,8 +216,8 @@ Result<TransferFunction> minreal_tf(
     const f64 den_lead = den_s[0];
 
     ArenaTemp scratch = keel::get_scratch(alloc);
-    const Array<c64> z = keel::poly::roots(num_s, scratch.allocator());
-    const Array<c64> p = keel::poly::roots(den_s, scratch.allocator());
+    KEEL_TRY_ASSIGN(const Array<c64> z, keel::poly::roots(num_s, scratch.allocator()));
+    KEEL_TRY_ASSIGN(const Array<c64> p, keel::poly::roots(den_s, scratch.allocator()));
 
     Array<u8> zused(z.size(), u8{0}, scratch.allocator());
     Array<c64> rem_p(scratch.allocator());

@@ -194,9 +194,16 @@ void test_conversion_and_minreal() {
     const ctl::StateSpace& ss = ss_res.value();
     CHECK(ss.n == 2);
     CHECK_NEAR(ss.d, 0.0, 1e-12);
+    // Controllable canonical form: first row -a[1..n] = [-3, -2], subdiag 1, B = [1, 0]^T, C = [2, 5]
+    CHECK_NEAR(ss.a_view()(0, 0), -3.0, 1e-12);
+    CHECK_NEAR(ss.a_view()(0, 1), -2.0, 1e-12);
+    CHECK_NEAR(ss.a_view()(1, 0), 1.0, 1e-12);
+    CHECK_NEAR(ss.b_view()(0, 0), 1.0, 1e-12);
+    CHECK_NEAR(ss.c_view()(0, 0), 2.0, 1e-12);
+    CHECK_NEAR(ss.c_view()(0, 1), 5.0, 1e-12);
 
     const Result<ctl::TransferFunction> tf_res =
-        ctl::ss2tf(ss.a_mat(), ss.b_mat(), ss.c.as_ref(), ss.d, 0);
+        ctl::ss2tf(ss.a_view(), ss.b_view(), ss.c.as_ref(), ss.d, 0);
     CHECK(tf_res.is_ok());
     const ctl::TransferFunction& tf2 = tf_res.value();
     CHECK(tf2.num.size() == 2 && tf2.den.size() == 3);
@@ -304,9 +311,12 @@ void test_freq_margins_and_hinfnorm() {
     const f64 num[1] = {1.0};
     const f64 den[4] = {1.0, 3.0, 3.0, 1.0};
 
-    const c64 h0 = ctl::evalfr_tf(num, den, 0.0, 0.0);
-    CHECK_NEAR(h0.real(), 1.0, 1e-12);
-    CHECK_NEAR(h0.imag(), 0.0, 1e-12);
+    const Result<c64> h0 = ctl::evalfr_tf(num, den, 0.0, 0.0);
+    CHECK(h0.is_ok());
+    CHECK_NEAR(h0.value().real(), 1.0, 1e-12);
+    CHECK_NEAR(h0.value().imag(), 0.0, 1e-12);
+    const f64 zero_den[1] = {0.0};
+    CHECK(ctl::evalfr_tf(num, zero_den, 0.0, 0.0).error().code == ErrorCode::InvalidArgument);
 
     const Result<ctl::AllMarginResult> am_res = ctl::allmargin_tf(num, den);
     CHECK(am_res.is_ok());
@@ -347,9 +357,8 @@ void test_freq_margins_and_hinfnorm() {
     const Result<ctl::StateSpace> ss2_res = ctl::tf2ss(n2, d2);
     CHECK(ss2_res.is_ok());
     const ctl::StateSpace& ss2 = ss2_res.value();
-    const f64 d2_arr[1] = {ss2.d};
     const Result<f64> hinf_res =
-        ctl::hinfnorm(ss2.a_mat(), ss2.b_mat(), ss2.c_mat(), mat(d2_arr, 1, 1), false);
+        ctl::hinfnorm(ss2.a_view(), ss2.b_view(), ss2.c_view(), ss2.d_view(), false);
     CHECK(hinf_res.is_ok());
     const f64 exact = 1.0 / (2.0 * z * keel::sqrt(1.0 - z * z));
     CHECK_NEAR(hinf_res.value(), exact, 1e-6);
@@ -516,9 +525,8 @@ void test_hardening_regressions() {
         const Result<ctl::StateSpace> ss6_res = ctl::tf2ss(num6, den6);
         CHECK(ss6_res.is_ok());
         const ctl::StateSpace& ss6 = ss6_res.value();
-        const f64 d6[1] = {ss6.d};
         const Result<f64> h6 =
-            ctl::hinfnorm(ss6.a_mat(), ss6.b_mat(), ss6.c_mat(), mat(d6, 1, 1), false);
+            ctl::hinfnorm(ss6.a_view(), ss6.b_view(), ss6.c_view(), ss6.d_view(), false);
         CHECK(h6.is_ok());
         const f64 peak1 = 1.0 / (0.4 * keel::sqrt(1.0 - 0.04));
         CHECK_NEAR(h6.value(), peak1 * peak1 * peak1, 1e-5);
@@ -688,8 +696,8 @@ void dump_reference() {
         t_sim[i] = 0.05 * as<f64>(i);
         u_sim[i] = 1.0;
     }
-    (void)ctl::simulate_siso(ssu.a_mat(), ssu.b.as_ref(), ssu.c.as_ref(), ssu.d, 0.0, t_sim, u_sim,
-                             {}, y_sim);
+    (void)ctl::simulate_siso(ssu.a_view(), ssu.b.as_ref(), ssu.c.as_ref(), ssu.d, 0.0, t_sim,
+                             u_sim, {}, y_sim);
     print_f64_vec("STEP_2ND", y_sim);
 
     const Result<ctl::StepInfo> si_res = ctl::step_info(t_sim, y_sim);
@@ -733,9 +741,8 @@ void dump_reference() {
     print_f64_vec("ALLMARGIN", am_v);
 
     // 10. hinfnorm (continuous SISO, MIMO 2x2 with D, discrete)
-    const f64 d_s0[1] = {ssu.d};
     const f64 h_siso =
-        ctl::hinfnorm(ssu.a_mat(), ssu.b_mat(), ssu.c_mat(), mat(d_s0, 1, 1), false).value();
+        ctl::hinfnorm(ssu.a_view(), ssu.b_view(), ssu.c_view(), ssu.d_view(), false).value();
     const f64 am2[4] = {-1.0, -2.0, 0.5, -3.0};
     const f64 bm2[4] = {1.0, 0.0, 0.5, 1.0};
     const f64 cm2[4] = {1.0, 0.5, 0.0, 1.0};

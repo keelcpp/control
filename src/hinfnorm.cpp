@@ -10,7 +10,7 @@ namespace keel::control {
 
 namespace {
 
-Array<f64> mul_mat(
+Result<Array<f64>> mul_mat(
     ArrayRef<f64> a,
     usize ra,
     usize ca,
@@ -28,13 +28,13 @@ Array<f64> mul_mat(
     if (ra == 0 || ca == 0 || cb == 0) {
         return c;
     }
-    (void)keel::linalg::matmul(
+    KEEL_TRY(keel::linalg::matmul(
         MatRef<f64>(a, rows_a, cols_a),
-        MatRef<f64>(b, rows_b, cols_b),
-        MutMatRef<f64>(c.as_mut_ref(), ra, cb),
         ta,
-        tb
-    );
+        MatRef<f64>(b, rows_b, cols_b),
+        tb,
+        MutMatRef<f64>(c.as_mut_ref(), ra, cb)
+    ));
     return c;
 }
 
@@ -48,7 +48,7 @@ bool invert_mat(ArrayRef<f64> a, usize n, Array<f64>& out, Allocator* alloc) {
 }
 
 // Exact largest singular value via SVD.
-f64 sigma_max(ArrayRef<f64> m, usize r, usize c, Allocator* alloc) {
+Result<f64> sigma_max(ArrayRef<f64> m, usize r, usize c, Allocator* alloc) {
     if (r == 0 || c == 0) {
         return 0.0;
     }
@@ -56,12 +56,12 @@ f64 sigma_max(ArrayRef<f64> m, usize r, usize c, Allocator* alloc) {
     ArenaTemp scratch = keel::get_scratch(alloc);
     Allocator* sa = scratch.allocator();
     Array<f64> s(mn, 0.0, sa);
-    (void)keel::linalg::svd_values(MatRef<f64>(m, r, c), s.as_mut_ref(), sa);
+    KEEL_TRY(keel::linalg::svd_values(MatRef<f64>(m, r, c), s.as_mut_ref(), sa));
     return s[0];
 }
 
 // Eigenvalues via real Schur decomposition (accurate for arbitrary order n).
-Array<c64> eig_via_schur(ArrayRef<f64> m, usize n, Allocator* alloc) {
+Result<Array<c64>> eig_via_schur(ArrayRef<f64> m, usize n, Allocator* alloc) {
     Array<c64> ev(alloc);
     ev.reserve(n);
     if (n == 0) {
@@ -71,12 +71,12 @@ Array<c64> eig_via_schur(ArrayRef<f64> m, usize n, Allocator* alloc) {
     Allocator* sa = scratch.allocator();
     Array<f64> u(n * n, 0.0, sa);
     Array<f64> t(n * n, 0.0, sa);
-    (void)keel::linalg::schur_real(
+    KEEL_TRY(keel::linalg::schur_real(
         MatRef<f64>(m, n, n),
         MutMatRef<f64>(u.as_mut_ref(), n, n),
         MutMatRef<f64>(t.as_mut_ref(), n, n),
         sa
-    );
+    ));
 
     usize i = 0;
     while (i < n) {
@@ -106,7 +106,7 @@ Array<c64> eig_via_schur(ArrayRef<f64> m, usize n, Allocator* alloc) {
     return ev;
 }
 
-bool has_imag_eig(
+Result<bool> has_imag_eig(
     ArrayRef<f64> a,
     ArrayRef<f64> b,
     ArrayRef<f64> c,
@@ -125,7 +125,8 @@ bool has_imag_eig(
     Allocator* sa = scratch.allocator();
 
     using keel::linalg::MatrixTranspose;
-    const Array<f64> dtd = mul_mat(d, m, p, d, m, sa, MatrixTranspose::Trans, MatrixTranspose::NoTrans);
+    KEEL_TRY_ASSIGN(const Array<f64> dtd,
+                    mul_mat(d, m, p, d, m, sa, MatrixTranspose::Trans, MatrixTranspose::NoTrans));
     Array<f64> r(m * m, 0.0, sa);
     for (usize i = 0; i < m * m; ++i) {
         r[i] = -dtd[i];
@@ -139,29 +140,33 @@ bool has_imag_eig(
     }
 
     // Abar = A + B * Ri * D^T * C
-    const Array<f64> ri_dt =
-        mul_mat(ri.as_ref(), m, m, d, p, sa, MatrixTranspose::NoTrans, MatrixTranspose::Trans);
-    const Array<f64> b_ri_dt = mul_mat(b, n, m, ri_dt.as_ref(), p, sa);
-    Array<f64> abar = mul_mat(b_ri_dt.as_ref(), n, p, c, n, sa);
+    KEEL_TRY_ASSIGN(
+        const Array<f64> ri_dt,
+        mul_mat(ri.as_ref(), m, m, d, p, sa, MatrixTranspose::NoTrans, MatrixTranspose::Trans));
+    KEEL_TRY_ASSIGN(const Array<f64> b_ri_dt, mul_mat(b, n, m, ri_dt.as_ref(), p, sa));
+    KEEL_TRY_ASSIGN(Array<f64> abar, mul_mat(b_ri_dt.as_ref(), n, p, c, n, sa));
     for (usize i = 0; i < n * n; ++i) {
         abar[i] += a[i];
     }
 
     // B * Ri * B^T
-    const Array<f64> ri_bt =
-        mul_mat(ri.as_ref(), m, m, b, n, sa, MatrixTranspose::NoTrans, MatrixTranspose::Trans);
-    const Array<f64> b_ri_bt = mul_mat(b, n, m, ri_bt.as_ref(), n, sa);
+    KEEL_TRY_ASSIGN(
+        const Array<f64> ri_bt,
+        mul_mat(ri.as_ref(), m, m, b, n, sa, MatrixTranspose::NoTrans, MatrixTranspose::Trans));
+    KEEL_TRY_ASSIGN(const Array<f64> b_ri_bt, mul_mat(b, n, m, ri_bt.as_ref(), n, sa));
 
     // C^T * (I + D * Ri * D^T) * C
-    const Array<f64> d_ri = mul_mat(d, p, m, ri.as_ref(), m, sa);
-    Array<f64> d_ri_dt =
-        mul_mat(d_ri.as_ref(), p, m, d, p, sa, MatrixTranspose::NoTrans, MatrixTranspose::Trans);
+    KEEL_TRY_ASSIGN(const Array<f64> d_ri, mul_mat(d, p, m, ri.as_ref(), m, sa));
+    KEEL_TRY_ASSIGN(
+        Array<f64> d_ri_dt,
+        mul_mat(d_ri.as_ref(), p, m, d, p, sa, MatrixTranspose::NoTrans, MatrixTranspose::Trans));
     for (usize i = 0; i < p; ++i) {
         d_ri_dt[i * p + i] += 1.0;
     }
-    const Array<f64> mid_c = mul_mat(d_ri_dt.as_ref(), p, p, c, n, sa);
-    const Array<f64> cmid =
-        mul_mat(c, n, p, mid_c.as_ref(), n, sa, MatrixTranspose::Trans, MatrixTranspose::NoTrans);
+    KEEL_TRY_ASSIGN(const Array<f64> mid_c, mul_mat(d_ri_dt.as_ref(), p, p, c, n, sa));
+    KEEL_TRY_ASSIGN(
+        const Array<f64> cmid,
+        mul_mat(c, n, p, mid_c.as_ref(), n, sa, MatrixTranspose::Trans, MatrixTranspose::NoTrans));
 
     // Assemble 2n x 2n Hamiltonian M(gamma) = [Abar, B*Ri*B^T; -Cmid, -Abar^T].
     const usize k = 2 * n;
@@ -175,7 +180,7 @@ bool has_imag_eig(
         }
     }
 
-    const Array<c64> ev = eig_via_schur(ham.as_ref(), k, sa);
+    KEEL_TRY_ASSIGN(const Array<c64> ev, eig_via_schur(ham.as_ref(), k, sa));
     f64 scale = 1.0;
     for (usize i = 0; i < ev.size(); ++i) {
         scale = keel::max(scale, keel::abs(ev[i]));
@@ -222,7 +227,7 @@ Result<f64> hinfnorm(
         }
     }
 
-    f64 sig_d = sigma_max(d.as_ref(), p, m, sa);
+    KEEL_TRY_ASSIGN(f64 sig_d, sigma_max(d.as_ref(), p, m, sa));
     if (n == 0) {
         return sig_d;
     }
@@ -232,7 +237,7 @@ Result<f64> hinfnorm(
     Array<f64> c = Array<f64>::from(ArrayRef<f64>(c_in.data(), p * n), sa);
 
     if (discrete) {
-        const Array<c64> ev = eig_via_schur(a.as_ref(), n, sa);
+        KEEL_TRY_ASSIGN(const Array<c64> ev, eig_via_schur(a.as_ref(), n, sa));
         f64 max_abs = 0.0;
         for (usize i = 0; i < ev.size(); ++i) {
             max_abs = keel::max(max_abs, keel::abs(ev[i]));
@@ -252,10 +257,10 @@ Result<f64> hinfnorm(
         if (!invert_mat(mat_m.as_ref(), n, mi, sa)) {
             return inf;
         }
-        Array<f64> ac = mul_mat(a_minus_i.as_ref(), n, n, mi.as_ref(), n, sa);
-        Array<f64> mi_b = mul_mat(mi.as_ref(), n, n, b.as_ref(), m, sa);
-        Array<f64> c_mi = mul_mat(c.as_ref(), p, n, mi.as_ref(), n, sa);
-        const Array<f64> c_mi_b = mul_mat(c.as_ref(), p, n, mi_b.as_ref(), m, sa);
+        KEEL_TRY_ASSIGN(Array<f64> ac, mul_mat(a_minus_i.as_ref(), n, n, mi.as_ref(), n, sa));
+        KEEL_TRY_ASSIGN(Array<f64> mi_b, mul_mat(mi.as_ref(), n, n, b.as_ref(), m, sa));
+        KEEL_TRY_ASSIGN(Array<f64> c_mi, mul_mat(c.as_ref(), p, n, mi.as_ref(), n, sa));
+        KEEL_TRY_ASSIGN(const Array<f64> c_mi_b, mul_mat(c.as_ref(), p, n, mi_b.as_ref(), m, sa));
         for (usize i = 0; i < mi_b.size(); ++i) mi_b[i] *= kSqrt2;
         for (usize i = 0; i < c_mi.size(); ++i) c_mi[i] *= kSqrt2;
         Array<f64> dc(p * m, 0.0, sa);
@@ -265,9 +270,9 @@ Result<f64> hinfnorm(
         b = keel::move(mi_b);
         c = keel::move(c_mi);
         d = keel::move(dc);
-        sig_d = sigma_max(d.as_ref(), p, m, sa);
+        KEEL_TRY_ASSIGN(sig_d, sigma_max(d.as_ref(), p, m, sa));
     } else {
-        const Array<c64> ev = eig_via_schur(a.as_ref(), n, sa);
+        KEEL_TRY_ASSIGN(const Array<c64> ev, eig_via_schur(a.as_ref(), n, sa));
         f64 max_re = -inf;
         for (usize i = 0; i < ev.size(); ++i) {
             max_re = keel::max(max_re, ev[i].real());
@@ -282,20 +287,26 @@ Result<f64> hinfnorm(
     {
         Array<f64> ai(sa);
         if (invert_mat(a.as_ref(), n, ai, sa)) {
-            const Array<f64> ai_b = mul_mat(ai.as_ref(), n, n, b.as_ref(), m, sa);
-            const Array<f64> c_ai_b = mul_mat(c.as_ref(), p, n, ai_b.as_ref(), m, sa);
+            KEEL_TRY_ASSIGN(const Array<f64> ai_b, mul_mat(ai.as_ref(), n, n, b.as_ref(), m, sa));
+            KEEL_TRY_ASSIGN(const Array<f64> c_ai_b,
+                            mul_mat(c.as_ref(), p, n, ai_b.as_ref(), m, sa));
             Array<f64> g0(p * m, 0.0, sa);
             for (usize i = 0; i < p * m; ++i) {
                 g0[i] = d[i] - c_ai_b[i];
             }
-            lb = keel::max(lb, sigma_max(g0.as_ref(), p, m, sa));
+            KEEL_TRY_ASSIGN(const f64 sig_g0, sigma_max(g0.as_ref(), p, m, sa));
+            lb = keel::max(lb, sig_g0);
         }
     }
 
     f64 lo = lb;
     f64 hi = (lb > 0.0 ? lb : 1.0) * (1.0 + 1e-6) + 1e-300;
     i32 grow = 0;
-    while (has_imag_eig(a.as_ref(), b.as_ref(), c.as_ref(), d.as_ref(), n, m, p, hi, sig_d, sa)) {
+    for (;;) {
+        KEEL_TRY_ASSIGN(const bool has_im,
+                        has_imag_eig(a.as_ref(), b.as_ref(), c.as_ref(), d.as_ref(), n, m, p, hi,
+                                     sig_d, sa));
+        if (!has_im) break;
         hi *= 2.0;
         if (++grow > 80) {
             return inf;
@@ -307,7 +318,10 @@ Result<f64> hinfnorm(
         if (mid <= lo || mid >= hi) {
             break;
         }
-        if (has_imag_eig(a.as_ref(), b.as_ref(), c.as_ref(), d.as_ref(), n, m, p, mid, sig_d, sa)) {
+        KEEL_TRY_ASSIGN(const bool has_im,
+                        has_imag_eig(a.as_ref(), b.as_ref(), c.as_ref(), d.as_ref(), n, m, p, mid,
+                                     sig_d, sa));
+        if (has_im) {
             lo = mid;
         } else {
             hi = mid;
