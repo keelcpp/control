@@ -1,33 +1,14 @@
 #include "keel/control.h"
 
+#include "control_internal.h"
 #include "keel/arena.h"
 #include "keel/array.h"
+#include "keel/linalg.h"
 #include "keel/math.h"
 
 namespace keel::control {
 
 namespace {
-
-void transpose_mat(ArrayRef<f64> a, usize r, usize c, MutArrayRef<f64> t) noexcept {
-    for (usize j = 0; j < c; ++j) {
-        for (usize i = 0; i < r; ++i) {
-            t[i * c + j] = a[j * r + i];
-        }
-    }
-}
-
-bool invert_mat(ArrayRef<f64> a, usize n, MutArrayRef<f64> out, Allocator* scratch_alloc) {
-    const usize n2 = n * n;
-    Array<f64> lu(n2, scratch_alloc);
-    for (usize i = 0; i < n2; ++i) {
-        lu[i] = a[i];
-        out[i] = 0.0;
-    }
-    for (usize i = 0; i < n; ++i) {
-        out[i * n + i] = 1.0;
-    }
-    return solve_in_place(lu, out, n, n) == ControlStatus::kOk;
-}
 
 [[nodiscard]] f64 frob_norm(ArrayRef<f64> a) noexcept {
     f64 mx = 0.0;
@@ -46,26 +27,22 @@ bool invert_mat(ArrayRef<f64> a, usize n, MutArrayRef<f64> out, Allocator* scrat
     return mx * keel::sqrt(s);
 }
 
-bool all_finite(ArrayRef<f64> v, usize count) noexcept {
-    for (usize i = 0; i < count; ++i) {
-        if (!keel::is_finite(v[i])) return false;
-    }
-    return true;
-}
-
 bool matsign(MutArrayRef<f64> z, usize k, Allocator* scratch_alloc) {
     const usize k2 = k * k;
     constexpr f64 tol = 1e-13;
-    Array<f64> zi(k2, scratch_alloc);
-    Array<f64> zn(k2, scratch_alloc);
+    Array<f64> zi(k2, 0.0, scratch_alloc);
+    Array<f64> zn(k2, 0.0, scratch_alloc);
 
     bool converged = false;
     for (i32 iter = 0; iter < 200; ++iter) {
-        if (!invert_mat(z, k, zi, scratch_alloc)) {
+        const Error inv_err = detail::invert_square(
+            MatRef<f64>(ArrayRef<f64>(z), k, k), MutMatRef<f64>(zi.as_mut_ref(), k, k), scratch_alloc
+        );
+        if (!inv_err.is_ok()) {
             return false;
         }
         const f64 nz = frob_norm(z);
-        const f64 nzi = frob_norm(zi);
+        const f64 nzi = frob_norm(zi.as_ref());
         if (!keel::is_finite(nz) || !keel::is_finite(nzi) || nz == 0.0 || nzi == 0.0) {
             return false;
         }
@@ -93,7 +70,7 @@ bool matsign(MutArrayRef<f64> z, usize k, Allocator* scratch_alloc) {
     return converged;
 }
 
-bool subspace_to_x(ArrayRef<f64> s, usize n, MutArrayRef<f64> x_out, Allocator* scratch_alloc) {
+bool subspace_to_x(ArrayRef<f64> s, usize n, MutMatRef<f64> x_out, Allocator* scratch_alloc) {
     const usize k = 2 * n;
     Array<f64> w1(k * n, 0.0, scratch_alloc);
     Array<f64> w2(k * n, 0.0, scratch_alloc);
@@ -111,118 +88,189 @@ bool subspace_to_x(ArrayRef<f64> s, usize n, MutArrayRef<f64> x_out, Allocator* 
         }
     }
 
-    Array<f64> w1t(n * k, scratch_alloc);
-    transpose_mat(w1, k, n, w1t);
+    const MatRef<f64> w1_mat(w1.as_ref(), k, n);
+    const MatRef<f64> w2_mat(w2.as_ref(), k, n);
 
-    Array<f64> lhs(n * n, scratch_alloc);
-    Array<f64> rhs(n * n, scratch_alloc);
-    (void)matmul(w1t, n, k, w1, n, lhs);
-    (void)matmul(w1t, n, k, w2, n, rhs);
-    if (solve_in_place(lhs, rhs, n, n) != ControlStatus::kOk) {
+    Array<f64> lhs(n * n, 0.0, scratch_alloc);
+    Array<f64> rhs(n * n, 0.0, scratch_alloc);
+    (void)keel::linalg::matmul(
+        w1_mat,
+        w1_mat,
+        MutMatRef<f64>(lhs.as_mut_ref(), n, n),
+        keel::linalg::MatrixTranspose::Trans,
+        keel::linalg::MatrixTranspose::NoTrans
+    );
+    (void)keel::linalg::matmul(
+        w1_mat,
+        w2_mat,
+        MutMatRef<f64>(rhs.as_mut_ref(), n, n),
+        keel::linalg::MatrixTranspose::Trans,
+        keel::linalg::MatrixTranspose::NoTrans
+    );
+    if (!detail::solve_square_in_place(
+             MutMatRef<f64>(lhs.as_mut_ref(), n, n),
+             MutMatRef<f64>(rhs.as_mut_ref(), n, n),
+             scratch_alloc
+         )
+             .is_ok()) {
         return false;
     }
 
     for (usize j = 0; j < n; ++j) {
         for (usize i = 0; i < n; ++i) {
-            x_out[j * n + i] = 0.5 * (rhs[j * n + i] + rhs[i * n + j]);
+            x_out(i, j) = 0.5 * (rhs[j * n + i] + rhs[i * n + j]);
         }
     }
     return true;
 }
 
+bool check_riccati_dims(
+    MatRef<f64> a,
+    MatRef<f64> b,
+    MatRef<f64> q,
+    MatRef<f64> r,
+    MutMatRef<f64> x_out,
+    MutMatRef<f64> g_out,
+    usize& n_out,
+    usize& m_out
+) noexcept {
+    if (a.rows() != a.cols() || r.rows() != r.cols()) return false;
+    const usize n = a.rows();
+    const usize m = r.rows();
+    if (q.rows() != n || q.cols() != n || x_out.rows() != n || x_out.cols() != n) return false;
+    if (n > 0) {
+        if (n > Limits<usize>::kMax / 4u || (2u * n) > Limits<usize>::kMax / (2u * n)) return false;
+        if (m > 0) {
+            if (b.rows() != n || b.cols() != m) return false;
+        } else if (!b.empty()) {
+            return false;
+        }
+        if (!g_out.empty() && (g_out.rows() != m || g_out.cols() != n)) return false;
+    } else if (!b.empty() || !g_out.empty()) {
+        return false;
+    }
+    n_out = n;
+    m_out = m;
+    return true;
+}
+
 } // namespace
 
-ControlStatus care(ArrayRef<f64> a, ArrayRef<f64> b, ArrayRef<f64> q, ArrayRef<f64> r, usize n,
-                   usize m, MutArrayRef<f64> x_out, MutArrayRef<f64> g_out, Allocator* alloc) {
-    if ((n > 0 && (a.size() / n < n || q.size() / n < n || x_out.size() / n < n ||
-                   n > Limits<usize>::kMax / 4u || (2u * n) > Limits<usize>::kMax / (2u * n))) ||
-        (m > 0 && (r.size() / m < m || (n > 0 && b.size() / m < n) ||
-                   (!g_out.empty() && n > 0 && g_out.size() / n < m)))) {
-        return ControlStatus::kInvalidArgument;
+Error care(
+    MatRef<f64> a,
+    MatRef<f64> b,
+    MatRef<f64> q,
+    MatRef<f64> r,
+    MutMatRef<f64> x_out,
+    MutMatRef<f64> g_out,
+    Allocator* alloc
+) {
+    usize n = 0, m = 0;
+    if (!check_riccati_dims(a, b, q, r, x_out, g_out, n, m)) {
+        return Error{ErrorCode::InvalidArgument};
     }
-    if (n == 0) return ControlStatus::kOk;
-    if (!all_finite(a, n * n) || !all_finite(b, n * m) || !all_finite(q, n * n) ||
-        !all_finite(r, m * m)) {
-        return ControlStatus::kInvalidArgument;
+    if (!detail::all_finite_mat(a) || !detail::all_finite_mat(b) || !detail::all_finite_mat(q) ||
+        !detail::all_finite_mat(r)) {
+        return Error{ErrorCode::InvalidArgument};
     }
+    if (n == 0) return Error::ok();
 
     ArenaTemp scratch = keel::get_scratch(alloc);
     Allocator* sa = scratch.allocator();
 
     Array<f64> ri(m * m, 0.0, sa);
-    Array<f64> bt(m * n, 0.0, sa);
     Array<f64> gbr(n * n, 0.0, sa);
     if (m > 0) {
-        if (!invert_mat(r, m, ri, sa)) {
-            return ControlStatus::kSingularR;
+        if (!detail::invert_square(r, MutMatRef<f64>(ri.as_mut_ref(), m, m), sa).is_ok()) {
+            return Error{ErrorCode::Singular};
         }
-        transpose_mat(b, n, m, bt);
-        Array<f64> ri_bt(m * n, sa);
-        (void)matmul(ri, m, m, bt, n, ri_bt);
-        (void)matmul(b, n, m, ri_bt, n, gbr);
+        Array<f64> ri_bt(m * n, 0.0, sa);
+        (void)keel::linalg::matmul(
+            MatRef<f64>(ri.as_ref(), m, m),
+            b,
+            MutMatRef<f64>(ri_bt.as_mut_ref(), m, n),
+            keel::linalg::MatrixTranspose::NoTrans,
+            keel::linalg::MatrixTranspose::Trans
+        );
+        (void)keel::linalg::matmul(
+            b, MatRef<f64>(ri_bt.as_ref(), m, n), MutMatRef<f64>(gbr.as_mut_ref(), n, n)
+        );
     }
 
     const usize k = 2 * n;
     Array<f64> h(k * k, 0.0, sa);
-    Array<f64> at(n * n, sa);
-    transpose_mat(a, n, n, at);
-
     for (usize j = 0; j < n; ++j) {
         for (usize i = 0; i < n; ++i) {
-            h[j * k + i] = a[j * n + i];
+            h[j * k + i] = a(i, j);
             h[(n + j) * k + i] = -gbr[j * n + i];
-            h[j * k + (n + i)] = -q[j * n + i];
-            h[(n + j) * k + (n + i)] = -at[j * n + i];
+            h[j * k + (n + i)] = -q(i, j);
+            h[(n + j) * k + (n + i)] = -a(j, i);
         }
     }
 
-    if (!matsign(h, k, sa)) {
-        return ControlStatus::kSignFailed;
+    if (!matsign(h.as_mut_ref(), k, sa)) {
+        return Error{ErrorCode::NotConverged};
     }
-    if (!subspace_to_x(h, n, x_out, sa)) {
-        return ControlStatus::kSingularSubspace;
+    if (!subspace_to_x(h.as_ref(), n, x_out, sa)) {
+        return Error{ErrorCode::Singular};
     }
 
     if (!g_out.empty() && m > 0) {
-        Array<f64> bt_x(m * n, sa);
-        (void)matmul(bt, m, n, x_out, n, bt_x);
-        (void)matmul(ri, m, m, bt_x, n, g_out);
+        Array<f64> bt_x(m * n, 0.0, sa);
+        (void)keel::linalg::matmul(
+            b,
+            x_out.as_ref(),
+            MutMatRef<f64>(bt_x.as_mut_ref(), m, n),
+            keel::linalg::MatrixTranspose::Trans,
+            keel::linalg::MatrixTranspose::NoTrans
+        );
+        (void)keel::linalg::matmul(
+            MatRef<f64>(ri.as_ref(), m, m), MatRef<f64>(bt_x.as_ref(), m, n), g_out
+        );
     }
-    return ControlStatus::kOk;
+    return Error::ok();
 }
 
-ControlStatus dare(ArrayRef<f64> a, ArrayRef<f64> b, ArrayRef<f64> q, ArrayRef<f64> r, usize n,
-                   usize m, MutArrayRef<f64> x_out, MutArrayRef<f64> g_out, Allocator* alloc) {
-    if ((n > 0 && (a.size() / n < n || q.size() / n < n || x_out.size() / n < n ||
-                   n > Limits<usize>::kMax / 4u || (2u * n) > Limits<usize>::kMax / (2u * n))) ||
-        (m > 0 && (r.size() / m < m || (n > 0 && b.size() / m < n) ||
-                   (!g_out.empty() && n > 0 && g_out.size() / n < m)))) {
-        return ControlStatus::kInvalidArgument;
+Error dare(
+    MatRef<f64> a,
+    MatRef<f64> b,
+    MatRef<f64> q,
+    MatRef<f64> r,
+    MutMatRef<f64> x_out,
+    MutMatRef<f64> g_out,
+    Allocator* alloc
+) {
+    usize n = 0, m = 0;
+    if (!check_riccati_dims(a, b, q, r, x_out, g_out, n, m)) {
+        return Error{ErrorCode::InvalidArgument};
     }
-    if (n == 0) return ControlStatus::kOk;
-    if (!all_finite(a, n * n) || !all_finite(b, n * m) || !all_finite(q, n * n) ||
-        !all_finite(r, m * m)) {
-        return ControlStatus::kInvalidArgument;
+    if (!detail::all_finite_mat(a) || !detail::all_finite_mat(b) || !detail::all_finite_mat(q) ||
+        !detail::all_finite_mat(r)) {
+        return Error{ErrorCode::InvalidArgument};
     }
+    if (n == 0) return Error::ok();
 
     ArenaTemp scratch = keel::get_scratch(alloc);
     Allocator* sa = scratch.allocator();
 
     Array<f64> ri(m * m, 0.0, sa);
-    Array<f64> bt(m * n, 0.0, sa);
     Array<f64> gbr(n * n, 0.0, sa);
     if (m > 0) {
-        if (!invert_mat(r, m, ri, sa)) {
-            return ControlStatus::kSingularR;
+        if (!detail::invert_square(r, MutMatRef<f64>(ri.as_mut_ref(), m, m), sa).is_ok()) {
+            return Error{ErrorCode::Singular};
         }
-        transpose_mat(b, n, m, bt);
-        Array<f64> ri_bt(m * n, sa);
-        (void)matmul(ri, m, m, bt, n, ri_bt);
-        (void)matmul(b, n, m, ri_bt, n, gbr);
+        Array<f64> ri_bt(m * n, 0.0, sa);
+        (void)keel::linalg::matmul(
+            MatRef<f64>(ri.as_ref(), m, m),
+            b,
+            MutMatRef<f64>(ri_bt.as_mut_ref(), m, n),
+            keel::linalg::MatrixTranspose::NoTrans,
+            keel::linalg::MatrixTranspose::Trans
+        );
+        (void)keel::linalg::matmul(
+            b, MatRef<f64>(ri_bt.as_ref(), m, n), MutMatRef<f64>(gbr.as_mut_ref(), n, n)
+        );
     }
-
-    Array<f64> at(n * n, sa);
-    transpose_mat(a, n, n, at);
 
     // Symplectic pencil M - lambda * L with M = [A, 0; -Q, I], L = [I, G; 0, A^T].
     // Direct Cayley transform C = (M + L)^{-1} (M - L) works even for singular A.
@@ -232,49 +280,81 @@ ControlStatus dare(ArrayRef<f64> a, ArrayRef<f64> b, ArrayRef<f64> q, ArrayRef<f
     for (usize j = 0; j < n; ++j) {
         for (usize i = 0; i < n; ++i) {
             const f64 eye = (i == j) ? 1.0 : 0.0;
-            mpl[j * k + i] = a[j * n + i] + eye;
+            mpl[j * k + i] = a(i, j) + eye;
             mpl[(n + j) * k + i] = gbr[j * n + i];
-            mpl[j * k + (n + i)] = -q[j * n + i];
-            mpl[(n + j) * k + (n + i)] = eye + at[j * n + i];
+            mpl[j * k + (n + i)] = -q(i, j);
+            mpl[(n + j) * k + (n + i)] = eye + a(j, i);
 
-            cayley[j * k + i] = a[j * n + i] - eye;
+            cayley[j * k + i] = a(i, j) - eye;
             cayley[(n + j) * k + i] = -gbr[j * n + i];
-            cayley[j * k + (n + i)] = -q[j * n + i];
-            cayley[(n + j) * k + (n + i)] = eye - at[j * n + i];
+            cayley[j * k + (n + i)] = -q(i, j);
+            cayley[(n + j) * k + (n + i)] = eye - a(j, i);
         }
     }
 
-    if (solve_in_place(mpl, cayley, k, k) != ControlStatus::kOk) {
-        return ControlStatus::kSingularCayley;
+    if (!detail::solve_square_in_place(
+             MutMatRef<f64>(mpl.as_mut_ref(), k, k),
+             MutMatRef<f64>(cayley.as_mut_ref(), k, k),
+             sa
+         )
+             .is_ok()) {
+        return Error{ErrorCode::Singular};
     }
 
-    if (!matsign(cayley, k, sa)) {
-        return ControlStatus::kSignFailed;
+    if (!matsign(cayley.as_mut_ref(), k, sa)) {
+        return Error{ErrorCode::NotConverged};
     }
-    if (!subspace_to_x(cayley, n, x_out, sa)) {
-        return ControlStatus::kSingularSubspace;
+    if (!subspace_to_x(cayley.as_ref(), n, x_out, sa)) {
+        return Error{ErrorCode::Singular};
     }
 
     if (!g_out.empty() && m > 0) {
-        Array<f64> xb(n * m, sa);
-        Array<f64> bt_xb(m * m, sa);
-        (void)matmul(x_out, n, n, b, m, xb);
-        (void)matmul(bt, m, n, xb, m, bt_xb);
+        Array<f64> xb(n * m, 0.0, sa);
+        Array<f64> bt_xb(m * m, 0.0, sa);
+        (void)keel::linalg::matmul(x_out.as_ref(), b, MutMatRef<f64>(xb.as_mut_ref(), n, m));
+        (void)keel::linalg::matmul(
+            b,
+            MatRef<f64>(xb.as_ref(), n, m),
+            MutMatRef<f64>(bt_xb.as_mut_ref(), m, m),
+            keel::linalg::MatrixTranspose::Trans,
+            keel::linalg::MatrixTranspose::NoTrans
+        );
 
-        Array<f64> lhs(m * m, sa);
-        for (usize i = 0; i < m * m; ++i) lhs[i] = r[i] + bt_xb[i];
-
-        Array<f64> bt_x(m * n, sa);
-        Array<f64> bt_xa(m * n, sa);
-        (void)matmul(bt, m, n, x_out, n, bt_x);
-        (void)matmul(bt_x, m, n, a, n, bt_xa);
-
-        if (solve_in_place(lhs, bt_xa, m, n) != ControlStatus::kOk) {
-            return ControlStatus::kSingularGain;
+        Array<f64> lhs(m * m, 0.0, sa);
+        for (usize j = 0; j < m; ++j) {
+            for (usize i = 0; i < m; ++i) {
+                lhs[j * m + i] = r(i, j) + bt_xb[j * m + i];
+            }
         }
-        for (usize i = 0; i < m * n; ++i) g_out[i] = bt_xa[i];
+
+        Array<f64> bt_x(m * n, 0.0, sa);
+        Array<f64> bt_xa(m * n, 0.0, sa);
+        (void)keel::linalg::matmul(
+            b,
+            x_out.as_ref(),
+            MutMatRef<f64>(bt_x.as_mut_ref(), m, n),
+            keel::linalg::MatrixTranspose::Trans,
+            keel::linalg::MatrixTranspose::NoTrans
+        );
+        (void)keel::linalg::matmul(
+            MatRef<f64>(bt_x.as_ref(), m, n), a, MutMatRef<f64>(bt_xa.as_mut_ref(), m, n)
+        );
+
+        if (!detail::solve_square_in_place(
+                 MutMatRef<f64>(lhs.as_mut_ref(), m, m),
+                 MutMatRef<f64>(bt_xa.as_mut_ref(), m, n),
+                 sa
+             )
+                 .is_ok()) {
+            return Error{ErrorCode::Singular};
+        }
+        for (usize j = 0; j < n; ++j) {
+            for (usize i = 0; i < m; ++i) {
+                g_out(i, j) = bt_xa[j * m + i];
+            }
+        }
     }
-    return ControlStatus::kOk;
+    return Error::ok();
 }
 
 } // namespace keel::control

@@ -1,7 +1,9 @@
 #include "keel/control.h"
 
+#include "control_internal.h"
 #include "keel/arena.h"
 #include "keel/array.h"
+#include "keel/linalg.h"
 #include "keel/math.h"
 
 namespace keel::control {
@@ -30,36 +32,47 @@ bool is_strictly_increasing_finite(ArrayRef<f64> t) noexcept {
     return true;
 }
 
-ControlStatus foh_mimo_step(ArrayRef<f64> a, ArrayRef<f64> b, usize n, usize nu, f64 dt,
-                            MutArrayRef<f64> ad, MutArrayRef<f64> b0, MutArrayRef<f64> b1,
-                            Allocator* alloc) {
+Error foh_mimo_step(
+    MatRef<f64> a,
+    MatRef<f64> b,
+    usize n,
+    usize nu,
+    f64 dt,
+    MutArrayRef<f64> ad,
+    MutArrayRef<f64> b0,
+    MutArrayRef<f64> b1,
+    Allocator* alloc
+) {
     if (!keel::is_finite(dt) || !(dt > 0.0)) {
-        return ControlStatus::kInvalidArgument;
+        return Error{ErrorCode::InvalidArgument};
     }
     if (nu > Limits<usize>::kMax / 2u || n > Limits<usize>::kMax - 2u * nu) {
-        return ControlStatus::kInvalidArgument;
+        return Error{ErrorCode::InvalidArgument};
     }
     const usize aug = n + 2 * nu;
     if (aug > Limits<usize>::kMax / aug) {
-        return ControlStatus::kInvalidArgument;
+        return Error{ErrorCode::InvalidArgument};
     }
     ArenaTemp scratch = keel::get_scratch(alloc);
-    Array<f64> m(aug * aug, 0.0, scratch.allocator());
+    Allocator* sa = scratch.allocator();
+    Array<f64> m(aug * aug, 0.0, sa);
     for (usize j = 0; j < n; ++j) {
         for (usize i = 0; i < n; ++i) {
-            m[j * aug + i] = a[j * n + i] * dt;
+            m[j * aug + i] = a(i, j) * dt;
         }
     }
     for (usize j = 0; j < nu; ++j) {
         for (usize i = 0; i < n; ++i) {
-            m[(n + j) * aug + i] = b[j * n + i] * dt;
+            m[(n + j) * aug + i] = b(i, j) * dt;
         }
         m[(n + nu + j) * aug + (n + j)] = 1.0;
     }
-    Array<f64> e(aug * aug, 0.0, scratch.allocator());
-    const ControlStatus st = expm(m.as_ref(), aug, e.as_mut_ref(), scratch.allocator());
-    if (st != ControlStatus::kOk) {
-        return st;
+    Array<f64> e(aug * aug, 0.0, sa);
+    const Error err = keel::linalg::expm(
+        MatRef<f64>(m.as_ref(), aug, aug), MutMatRef<f64>(e.as_mut_ref(), aug, aug), sa
+    );
+    if (!err.is_ok()) {
+        return err;
     }
     for (usize j = 0; j < n; ++j) {
         for (usize i = 0; i < n; ++i) {
@@ -74,15 +87,14 @@ ControlStatus foh_mimo_step(ArrayRef<f64> a, ArrayRef<f64> b, usize n, usize nu,
             b1[j * n + i] = phi2;
         }
     }
-    return ControlStatus::kOk;
+    return Error::ok();
 }
 
 } // namespace
 
-ControlStatus pick_time_grid(ArrayRef<c64> poles, f64 t_final_override, Array<f64>& t_out,
-                             Allocator* alloc) {
+Result<Array<f64>> pick_time_grid(ArrayRef<c64> poles, f64 t_final_override, Allocator* alloc) {
     if (!keel::is_finite(t_final_override) || t_final_override < 0.0) {
-        return ControlStatus::kInvalidArgument;
+        return Error{ErrorCode::InvalidArgument};
     }
     f64 min_abs_real = 1.0;
     f64 max_abs_real = 1.0;
@@ -125,40 +137,55 @@ ControlStatus pick_time_grid(ArrayRef<c64> poles, f64 t_final_override, Array<f6
     if (t_final_override > 0.0) {
         const f64 ratio = t_final_override / dt_final;
         if (!keel::is_finite(ratio) || ratio > 1e7) {
-            return ControlStatus::kInvalidArgument;
+            return Error{ErrorCode::InvalidArgument};
         }
         const usize n = as<usize>(keel::ceil(ratio)) + 1;
-        t_out = Array<f64>(n, 0.0, alloc);
+        Array<f64> t_out(n, 0.0, alloc);
         for (usize i = 0; i < n; ++i) {
             t_out[i] = as<f64>(i) * dt_final;
         }
-        return ControlStatus::kOk;
+        return t_out;
     }
 
-    t_out = Array<f64>(n_def, 0.0, alloc);
+    Array<f64> t_out(n_def, 0.0, alloc);
     for (usize i = 0; i < n_def; ++i) {
         t_out[i] = as<f64>(i) * dt_final;
     }
-    return ControlStatus::kOk;
+    return t_out;
 }
 
-ControlStatus simulate_siso(ArrayRef<f64> a, ArrayRef<f64> b, ArrayRef<f64> c, f64 d, usize n,
-                            f64 ts, ArrayRef<f64> t, ArrayRef<f64> u, ArrayRef<f64> x0,
-                            MutArrayRef<f64> y_out, MutArrayRef<f64> x_traj_out, Allocator* alloc) {
+Error simulate_siso(
+    MatRef<f64> a,
+    ArrayRef<f64> b,
+    ArrayRef<f64> c,
+    f64 d,
+    f64 ts,
+    ArrayRef<f64> t,
+    ArrayRef<f64> u,
+    ArrayRef<f64> x0,
+    MutArrayRef<f64> y_out,
+    MutMatRef<f64> x_traj_out,
+    Allocator* alloc
+) {
     const usize n_steps = t.size();
-    if (!keel::is_finite(ts) || !keel::is_finite(d) || (n > 0 && a.size() / n < n) ||
-        b.size() < n || c.size() < n || u.size() < n_steps || y_out.size() < n_steps) {
-        return ControlStatus::kInvalidArgument;
+    if (!keel::is_finite(ts) || !keel::is_finite(d) || a.rows() != a.cols()) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    const usize n = a.rows();
+    if (b.size() < n || c.size() < n || u.size() < n_steps || y_out.size() < n_steps) {
+        return Error{ErrorCode::InvalidArgument};
     }
     if (!x0.empty() && x0.size() < n) {
-        return ControlStatus::kInvalidArgument;
+        return Error{ErrorCode::InvalidArgument};
     }
     const bool want_traj = !x_traj_out.empty();
-    if (want_traj && n > 0 && x_traj_out.size() / n < n_steps) {
-        return ControlStatus::kInvalidArgument;
+    if (want_traj) {
+        if (n == 0 || n_steps == 0 || x_traj_out.rows() != n_steps || x_traj_out.cols() != n) {
+            return Error{ErrorCode::InvalidArgument};
+        }
     }
     if (ts <= 0.0 && n_steps >= 2 && !is_strictly_increasing_finite(t)) {
-        return ControlStatus::kInvalidArgument;
+        return Error{ErrorCode::InvalidArgument};
     }
 
     ArenaTemp scratch = keel::get_scratch(alloc);
@@ -174,7 +201,7 @@ ControlStatus simulate_siso(ArrayRef<f64> a, ArrayRef<f64> b, ArrayRef<f64> c, f
     auto record = [&](usize k) noexcept {
         if (want_traj) {
             for (usize i = 0; i < n; ++i) {
-                x_traj_out[i * n_steps + k] = x[i];
+                x_traj_out(k, i) = x[i];
             }
         }
     };
@@ -190,25 +217,38 @@ ControlStatus simulate_siso(ArrayRef<f64> a, ArrayRef<f64> b, ArrayRef<f64> c, f
             for (usize i = 0; i < n; ++i) {
                 f64 s = b[i] * u[k];
                 for (usize j = 0; j < n; ++j) {
-                    s += a[j * n + i] * x[j];
+                    s += a(i, j) * x[j];
                 }
                 xn[i] = s;
             }
             keel::swap(x, xn);
         }
-        return ControlStatus::kOk;
+        return Error::ok();
+    }
+
+    if (n == 0) {
+        for (usize k = 0; k < n_steps; ++k) {
+            y_out[k] = d * u[k];
+        }
+        return Error::ok();
     }
 
     f64 dt = 0.0;
     const bool uniform = is_uniform_grid(t, dt);
     Array<f64> ad(n * n, 0.0, sa);
     Array<f64> bd(n, 0.0, sa);
+    const MatRef<f64> b_mat(b.slice(0, n), n, 1);
 
     if (uniform && dt > 0.0) {
-        const ControlStatus st = c2d_zoh(a, b, n, 1, dt, ad.as_mut_ref(), bd.as_mut_ref(), sa);
-        if (st != ControlStatus::kOk) {
-            return st;
-        }
+        const Error err = c2d_zoh(
+            a,
+            b_mat,
+            dt,
+            MutMatRef<f64>(ad.as_mut_ref(), n, n),
+            MutMatRef<f64>(bd.as_mut_ref(), n, 1),
+            sa
+        );
+        if (!err.is_ok()) return err;
         for (usize k = 0; k < n_steps; ++k) {
             record(k);
             f64 yk = d * u[k];
@@ -227,7 +267,7 @@ ControlStatus simulate_siso(ArrayRef<f64> a, ArrayRef<f64> b, ArrayRef<f64> c, f
                 keel::swap(x, xn);
             }
         }
-        return ControlStatus::kOk;
+        return Error::ok();
     }
 
     // Non-uniform time grid: per-step ZOH.
@@ -240,11 +280,15 @@ ControlStatus simulate_siso(ArrayRef<f64> a, ArrayRef<f64> b, ArrayRef<f64> c, f
         y_out[k] = yk;
         if (k + 1 < n_steps) {
             const f64 dtk = t[k + 1] - t[k];
-            const ControlStatus st =
-                c2d_zoh(a, b, n, 1, dtk, ad.as_mut_ref(), bd.as_mut_ref(), sa);
-            if (st != ControlStatus::kOk) {
-                return st;
-            }
+            const Error err = c2d_zoh(
+                a,
+                b_mat,
+                dtk,
+                MutMatRef<f64>(ad.as_mut_ref(), n, n),
+                MutMatRef<f64>(bd.as_mut_ref(), n, 1),
+                sa
+            );
+            if (!err.is_ok()) return err;
             for (usize i = 0; i < n; ++i) {
                 f64 s = bd[i] * u[k];
                 for (usize j = 0; j < n; ++j) {
@@ -255,31 +299,47 @@ ControlStatus simulate_siso(ArrayRef<f64> a, ArrayRef<f64> b, ArrayRef<f64> c, f
             keel::swap(x, xn);
         }
     }
-    return ControlStatus::kOk;
+    return Error::ok();
 }
 
-ControlStatus simulate_mimo(ArrayRef<f64> a, ArrayRef<f64> b, ArrayRef<f64> c, ArrayRef<f64> d,
-                            usize n, usize nu, usize ny, f64 ts, ArrayRef<f64> t,
-                            ArrayRef<f64> u_colmajor, ArrayRef<f64> x0, MutArrayRef<f64> y_out,
-                            MutArrayRef<f64> x_traj_out, Allocator* alloc) {
+Error simulate_mimo(
+    MatRef<f64> a,
+    MatRef<f64> b,
+    MatRef<f64> c,
+    MatRef<f64> d,
+    f64 ts,
+    ArrayRef<f64> t,
+    MatRef<f64> u,
+    ArrayRef<f64> x0,
+    MutMatRef<f64> y_out,
+    MutMatRef<f64> x_traj_out,
+    Allocator* alloc
+) {
     const usize n_steps = t.size();
-    if (!keel::is_finite(ts) || (n > 0 && a.size() / n < n) || (n > 0 && nu > 0 && b.size() / nu < n) ||
-        (n > 0 && ny > 0 && c.size() / n < ny) || (nu > 0 && u_colmajor.size() / nu < n_steps) ||
-        (ny > 0 && y_out.size() / ny < n_steps)) {
-        return ControlStatus::kInvalidArgument;
+    if (!keel::is_finite(ts) || a.rows() != a.cols()) {
+        return Error{ErrorCode::InvalidArgument};
     }
-    if (!d.empty() && d.size() != 1 && (nu > 0 && d.size() / nu < ny)) {
-        return ControlStatus::kInvalidArgument;
+    usize n = 0, nu = 0, ny = 0;
+    if (!detail::resolve_ss_dims(a, b, c, d, n, nu, ny, true)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if (n_steps == 0) {
+        return Error::ok();
+    }
+    if ((nu > 0 && (u.rows() != n_steps || u.cols() != nu)) || (nu == 0 && !u.empty()) ||
+        (ny > 0 && (y_out.rows() != n_steps || y_out.cols() != ny)) ||
+        (ny == 0 && !y_out.empty())) {
+        return Error{ErrorCode::InvalidArgument};
     }
     if (!x0.empty() && x0.size() < n) {
-        return ControlStatus::kInvalidArgument;
+        return Error{ErrorCode::InvalidArgument};
     }
     const bool want_traj = !x_traj_out.empty();
-    if (want_traj && n > 0 && x_traj_out.size() / n < n_steps) {
-        return ControlStatus::kInvalidArgument;
+    if (want_traj && (n == 0 || x_traj_out.rows() != n_steps || x_traj_out.cols() != n)) {
+        return Error{ErrorCode::InvalidArgument};
     }
     if (ts <= 0.0 && n_steps >= 2 && !is_strictly_increasing_finite(t)) {
-        return ControlStatus::kInvalidArgument;
+        return Error{ErrorCode::InvalidArgument};
     }
 
     ArenaTemp scratch = keel::get_scratch(alloc);
@@ -298,34 +358,28 @@ ControlStatus simulate_mimo(ArrayRef<f64> a, ArrayRef<f64> b, ArrayRef<f64> c, A
     Array<f64> b0(n * nu, 0.0, sa);
     Array<f64> b1(n * nu, 0.0, sa);
     if (ts <= 0.0 && uniform && dt > 0.0 && n > 0) {
-        const ControlStatus st =
+        const Error err =
             foh_mimo_step(a, b, n, nu, dt, ad.as_mut_ref(), b0.as_mut_ref(), b1.as_mut_ref(), sa);
-        if (st != ControlStatus::kOk) {
-            return st;
-        }
+        if (!err.is_ok()) return err;
     }
 
     for (usize k = 0; k < n_steps; ++k) {
         if (want_traj) {
             for (usize i = 0; i < n; ++i) {
-                x_traj_out[i * n_steps + k] = x[i];
+                x_traj_out(k, i) = x[i];
             }
         }
         for (usize p = 0; p < ny; ++p) {
             f64 ypk = 0.0;
             for (usize i = 0; i < n; ++i) {
-                ypk += c[i * ny + p] * x[i];
+                ypk += c(p, i) * x[i];
             }
-            if (d.size() >= ny * nu) {
+            if (!d.empty()) {
                 for (usize j = 0; j < nu; ++j) {
-                    ypk += d[j * ny + p] * u_colmajor[j * n_steps + k];
-                }
-            } else if (d.size() == 1 && d[0] != 0.0) {
-                for (usize j = 0; j < nu; ++j) {
-                    ypk += d[0] * u_colmajor[j * n_steps + k];
+                    ypk += d(p, j) * u(k, j);
                 }
             }
-            y_out[p * n_steps + k] = ypk;
+            y_out(k, p) = ypk;
         }
 
         if (k + 1 < n_steps && n > 0) {
@@ -333,21 +387,27 @@ ControlStatus simulate_mimo(ArrayRef<f64> a, ArrayRef<f64> b, ArrayRef<f64> c, A
                 for (usize i = 0; i < n; ++i) {
                     f64 s = 0.0;
                     for (usize j = 0; j < n; ++j) {
-                        s += a[j * n + i] * x[j];
+                        s += a(i, j) * x[j];
                     }
                     for (usize j = 0; j < nu; ++j) {
-                        s += b[j * n + i] * u_colmajor[j * n_steps + k];
+                        s += b(i, j) * u(k, j);
                     }
                     xn[i] = s;
                 }
             } else {
                 if (!uniform) {
-                    const ControlStatus st =
-                        foh_mimo_step(a, b, n, nu, t[k + 1] - t[k], ad.as_mut_ref(),
-                                      b0.as_mut_ref(), b1.as_mut_ref(), sa);
-                    if (st != ControlStatus::kOk) {
-                        return st;
-                    }
+                    const Error err = foh_mimo_step(
+                        a,
+                        b,
+                        n,
+                        nu,
+                        t[k + 1] - t[k],
+                        ad.as_mut_ref(),
+                        b0.as_mut_ref(),
+                        b1.as_mut_ref(),
+                        sa
+                    );
+                    if (!err.is_ok()) return err;
                 }
                 for (usize i = 0; i < n; ++i) {
                     f64 s = 0.0;
@@ -355,8 +415,7 @@ ControlStatus simulate_mimo(ArrayRef<f64> a, ArrayRef<f64> b, ArrayRef<f64> c, A
                         s += ad[j * n + i] * x[j];
                     }
                     for (usize j = 0; j < nu; ++j) {
-                        s += b0[j * n + i] * u_colmajor[j * n_steps + k] +
-                             b1[j * n + i] * u_colmajor[j * n_steps + (k + 1)];
+                        s += b0[j * n + i] * u(k, j) + b1[j * n + i] * u(k + 1, j);
                     }
                     xn[i] = s;
                 }
@@ -364,17 +423,17 @@ ControlStatus simulate_mimo(ArrayRef<f64> a, ArrayRef<f64> b, ArrayRef<f64> c, A
             keel::swap(x, xn);
         }
     }
-    return ControlStatus::kOk;
+    return Error::ok();
 }
 
-ControlStatus step_info(ArrayRef<f64> t, ArrayRef<f64> y, StepInfo& out) noexcept {
+Result<StepInfo> step_info(ArrayRef<f64> t, ArrayRef<f64> y) noexcept {
     const usize n = t.size();
     if (n < 2 || y.size() < n) {
-        return ControlStatus::kInvalidArgument;
+        return Error{ErrorCode::InvalidArgument};
     }
     for (usize i = 0; i < n; ++i) {
         if (!keel::is_finite(t[i]) || !keel::is_finite(y[i])) {
-            return ControlStatus::kInvalidArgument;
+            return Error{ErrorCode::InvalidArgument};
         }
     }
 
@@ -489,6 +548,7 @@ ControlStatus step_info(ArrayRef<f64> t, ArrayRef<f64> y, StepInfo& out) noexcep
         }
     }
 
+    StepInfo out;
     out.rise_time = rise_time;
     out.transient_time = transient_time;
     out.settling_time = settling_time;
@@ -498,7 +558,7 @@ ControlStatus step_info(ArrayRef<f64> t, ArrayRef<f64> y, StepInfo& out) noexcep
     out.undershoot = undershoot;
     out.peak = peak;
     out.peak_time = peak_time;
-    return ControlStatus::kOk;
+    return out;
 }
 
 } // namespace keel::control

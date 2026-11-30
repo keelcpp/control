@@ -18,7 +18,7 @@ if(NOT TARGET keel::keel)
     FetchContent_Declare(
         keel
         GIT_REPOSITORY https://github.com/keelcpp/keel.git
-        GIT_TAG        4b37783925fe7af7a64daaff90f268df267fbbf3
+        GIT_TAG        cb3ae76d5e77343d164c51ddd2240ed1b891df9c
     )
     FetchContent_MakeAvailable(keel)
 endif()
@@ -41,7 +41,7 @@ if(NOT TARGET keel::poly)
     FetchContent_Declare(
         keel_poly
         GIT_REPOSITORY https://github.com/keelcpp/poly.git
-        GIT_TAG        4a647adc35d5e7fc0a0a06c3bcfe3a823d807c9b
+        GIT_TAG        7fd2f737d4f3a8fa52a6e5bcede291993c122d31
     )
     FetchContent_MakeAvailable(keel_poly)
 endif()
@@ -64,7 +64,7 @@ if(NOT TARGET keel::linalg)
     FetchContent_Declare(
         keel_linalg
         GIT_REPOSITORY https://github.com/keelcpp/linalg.git
-        GIT_TAG        2482bbf57d8b8778b3a51301cdac0ee26f126f97
+        GIT_TAG        ddf5c96e83ede5ef644796a3bd22f8cc34c49a44
     )
     FetchContent_MakeAvailable(keel_linalg)
 endif()
@@ -116,6 +116,10 @@ else()
     endif()
 endif()
 
+if(KEEL_CONTROL_BUILD_TESTS)
+    enable_testing()
+endif()
+
 if(COMMAND keel_enforce_guidelines)
     keel_enforce_guidelines(keel_control
         SCOPE ALL
@@ -157,10 +161,8 @@ install(FILES
 )
 
 if(KEEL_CONTROL_BUILD_TESTS)
-    enable_testing()
-
     add_executable(test_control tests/test_control.cpp)
-    target_link_libraries(test_control PRIVATE keel::control)
+    target_link_libraries(test_control PRIVATE keel::control keel::linalg)
     if(MSVC)
         target_compile_options(test_control PRIVATE /W4 /utf-8)
     else()

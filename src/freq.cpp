@@ -108,11 +108,15 @@ ArrayRef<f64> strip_leading(ArrayRef<f64> v) noexcept {
 
 } // namespace
 
-ControlStatus damp(ArrayRef<c64> poles, f64 ts, MutArrayRef<f64> wn_out,
-                   MutArrayRef<f64> zeta_out) noexcept {
+Error damp(
+    ArrayRef<c64> poles,
+    f64 ts,
+    MutArrayRef<f64> wn_out,
+    MutArrayRef<f64> zeta_out
+) noexcept {
     const usize n = poles.size();
     if (!keel::is_finite(ts) || wn_out.size() < n || zeta_out.size() < n) {
-        return ControlStatus::kInvalidArgument;
+        return Error{ErrorCode::InvalidArgument};
     }
     const bool discrete = (ts > 0.0);
     for (usize i = 0; i < n; ++i) {
@@ -130,7 +134,7 @@ ControlStatus damp(ArrayRef<c64> poles, f64 ts, MutArrayRef<f64> wn_out,
         wn_out[i] = wn_i;
         zeta_out[i] = zeta_i;
     }
-    return ControlStatus::kOk;
+    return Error::ok();
 }
 
 c64 evalfr_tf(ArrayRef<f64> num, ArrayRef<f64> den, f64 w, f64 ts) noexcept {
@@ -147,24 +151,34 @@ c64 evalfr_tf(ArrayRef<f64> num, ArrayRef<f64> den, f64 w, f64 ts) noexcept {
     return nv / dv;
 }
 
-ControlStatus freqresp_tf(ArrayRef<f64> num, ArrayRef<f64> den, ArrayRef<f64> w, f64 ts,
-                          MutArrayRef<c64> h_out) noexcept {
+Error freqresp_tf(
+    ArrayRef<f64> num,
+    ArrayRef<f64> den,
+    ArrayRef<f64> w,
+    f64 ts,
+    MutArrayRef<c64> h_out
+) noexcept {
     if (!keel::is_finite(ts) || h_out.size() < w.size()) {
-        return ControlStatus::kInvalidArgument;
+        return Error{ErrorCode::InvalidArgument};
     }
     for (usize i = 0; i < w.size(); ++i) {
         h_out[i] = evalfr_tf(num, den, w[i], ts);
     }
-    return ControlStatus::kOk;
+    return Error::ok();
 }
 
-ControlStatus pick_freq_grid(ArrayRef<c64> poles, ArrayRef<c64> zeros, usize n_pts, f64 ts,
-                             MutArrayRef<f64> w_out) noexcept {
+Error pick_freq_grid(
+    ArrayRef<c64> poles,
+    ArrayRef<c64> zeros,
+    usize n_pts,
+    f64 ts,
+    MutArrayRef<f64> w_out
+) noexcept {
     if (!keel::is_finite(ts) || w_out.size() < n_pts) {
-        return ControlStatus::kInvalidArgument;
+        return Error{ErrorCode::InvalidArgument};
     }
     if (n_pts == 0) {
-        return ControlStatus::kOk;
+        return Error::ok();
     }
 
     bool has_mag = false;
@@ -211,13 +225,20 @@ ControlStatus pick_freq_grid(ArrayRef<c64> poles, ArrayRef<c64> zeros, usize n_p
         const f64 frac = (n_pts == 1) ? 0.0 : (as<f64>(i) / as<f64>(n_pts - 1));
         w_out[i] = keel::pow(10.0, a + (b - a) * frac);
     }
-    return ControlStatus::kOk;
+    return Error::ok();
 }
 
-ControlStatus bode_tf(ArrayRef<f64> num, ArrayRef<f64> den, ArrayRef<f64> w, f64 ts,
-                      MutArrayRef<f64> mag_out, MutArrayRef<f64> phase_deg_out, Allocator* alloc) {
+Error bode_tf(
+    ArrayRef<f64> num,
+    ArrayRef<f64> den,
+    ArrayRef<f64> w,
+    f64 ts,
+    MutArrayRef<f64> mag_out,
+    MutArrayRef<f64> phase_deg_out,
+    Allocator* alloc
+) {
     if (!keel::is_finite(ts) || mag_out.size() < w.size() || phase_deg_out.size() < w.size()) {
-        return ControlStatus::kInvalidArgument;
+        return Error{ErrorCode::InvalidArgument};
     }
     constexpr f64 kRadToDeg = 180.0 / kPi;
     ArenaTemp scratch = keel::get_scratch(alloc);
@@ -290,48 +311,55 @@ ControlStatus bode_tf(ArrayRef<f64> num, ArrayRef<f64> den, ArrayRef<f64> w, f64
         }
         phase_deg_out[i] = ph;
     }
-    return ControlStatus::kOk;
+    return Error::ok();
 }
 
-ControlStatus nyquist_tf(ArrayRef<f64> num, ArrayRef<f64> den, ArrayRef<f64> w, f64 ts,
-                         MutArrayRef<f64> re_out, MutArrayRef<f64> im_out) noexcept {
+Error nyquist_tf(
+    ArrayRef<f64> num,
+    ArrayRef<f64> den,
+    ArrayRef<f64> w,
+    f64 ts,
+    MutArrayRef<f64> re_out,
+    MutArrayRef<f64> im_out
+) noexcept {
     if (!keel::is_finite(ts) || re_out.size() < w.size() || im_out.size() < w.size()) {
-        return ControlStatus::kInvalidArgument;
+        return Error{ErrorCode::InvalidArgument};
     }
     for (usize i = 0; i < w.size(); ++i) {
         const c64 h = evalfr_tf(num, den, w[i], ts);
         re_out[i] = h.real();
         im_out[i] = h.imag();
     }
-    return ControlStatus::kOk;
+    return Error::ok();
 }
 
-ControlStatus rlocus_tf(ArrayRef<f64> num_in, ArrayRef<f64> den_in, ArrayRef<f64> gains,
-                        usize n_poles, MutArrayRef<c64> roots_out, Allocator* alloc) {
+Error rlocus_tf(
+    ArrayRef<f64> num_in,
+    ArrayRef<f64> den_in,
+    ArrayRef<f64> gains,
+    MutMatRef<c64> roots_out,
+    Allocator* alloc
+) {
     const ArrayRef<f64> num = strip_leading(num_in);
     const ArrayRef<f64> den = strip_leading(den_in);
-    if (den.empty() || den[0] == 0.0) {
-        return ControlStatus::kInvalidArgument;
+    if (den.empty() || den[0] == 0.0 || num.size() > den.size()) {
+        return Error{ErrorCode::InvalidArgument};
     }
     const usize n = den.size() - 1;
     const usize k_cnt = gains.size();
-    if (n_poles != n || (n > 0 && roots_out.size() / n < k_cnt)) {
-        return ControlStatus::kInvalidArgument;
-    }
     if (n == 0 || k_cnt == 0) {
-        return ControlStatus::kOk;
+        return roots_out.empty() ? Error::ok() : Error{ErrorCode::InvalidArgument};
+    }
+    if (roots_out.rows() != k_cnt || roots_out.cols() != n) {
+        return Error{ErrorCode::InvalidArgument};
     }
 
     ArenaTemp scratch = keel::get_scratch(alloc);
     Allocator* sa = scratch.allocator();
     Array<f64> num_aligned(den.size(), 0.0, sa);
-    if (num.size() <= den.size()) {
-        const usize pad = den.size() - num.size();
-        for (usize i = 0; i < num.size(); ++i) {
-            num_aligned[pad + i] = num[i];
-        }
-    } else {
-        return ControlStatus::kInvalidArgument;
+    const usize pad = den.size() - num.size();
+    for (usize i = 0; i < num.size(); ++i) {
+        num_aligned[pad + i] = num[i];
     }
 
     Array<f64> cpoly(den.size(), 0.0, sa);
@@ -342,17 +370,21 @@ ControlStatus rlocus_tf(ArrayRef<f64> num_in, ArrayRef<f64> den_in, ArrayRef<f64
         }
         const Array<c64> rts = keel::poly::roots(cpoly.as_ref(), sa);
         for (usize j = 0; j < n; ++j) {
-            roots_out[j * k_cnt + row] = (j < rts.size()) ? rts[j] : c64(0.0, 0.0);
+            roots_out(row, j) = (j < rts.size()) ? rts[j] : c64(0.0, 0.0);
         }
     }
-    return ControlStatus::kOk;
+    return Error::ok();
 }
 
-ControlStatus margin_from_bode(ArrayRef<f64> w, ArrayRef<f64> mag, ArrayRef<f64> phase_deg,
-                               MarginResult& out, Allocator* alloc) {
+Result<MarginResult> margin_from_bode(
+    ArrayRef<f64> w,
+    ArrayRef<f64> mag,
+    ArrayRef<f64> phase_deg,
+    Allocator* alloc
+) {
     const usize n = w.size();
     if (mag.size() < n || phase_deg.size() < n) {
-        return ControlStatus::kInvalidArgument;
+        return Error{ErrorCode::InvalidArgument};
     }
     const CrossHit pc = find_first_crossing(w, phase_deg, -180.0);
 
@@ -364,6 +396,7 @@ ControlStatus margin_from_bode(ArrayRef<f64> w, ArrayRef<f64> mag, ArrayRef<f64>
     const CrossHit gc = find_first_crossing(w, mag_db.as_ref(), 0.0);
 
     const f64 inf = Limits<f64>::infinity();
+    MarginResult out;
     out.gm = inf;
     out.pm = inf;
     out.wcg = inf;
@@ -379,14 +412,13 @@ ControlStatus margin_from_bode(ArrayRef<f64> w, ArrayRef<f64> mag, ArrayRef<f64>
         const f64 ph_at_gc = interp_sorted(w, phase_deg, gc.w);
         out.pm = ph_at_gc + 180.0;
     }
-    return ControlStatus::kOk;
+    return out;
 }
 
-ControlStatus allmargin_tf(ArrayRef<f64> num, ArrayRef<f64> den, AllMarginResult& out,
-                           Allocator* alloc) {
+Result<AllMarginResult> allmargin_tf(ArrayRef<f64> num, ArrayRef<f64> den, Allocator* alloc) {
     const ArrayRef<f64> den_s = strip_leading(den);
     if (den_s.empty() || den_s[0] == 0.0) {
-        return ControlStatus::kInvalidArgument;
+        return Error{ErrorCode::InvalidArgument};
     }
     const f64 inf = Limits<f64>::infinity();
     ArenaTemp scratch = keel::get_scratch(alloc);
@@ -425,6 +457,7 @@ ControlStatus allmargin_tf(ArrayRef<f64> num, ArrayRef<f64> den, AllMarginResult
         }
     }
 
+    AllMarginResult out;
     out.gain_margin = Array<f64>(alloc);
     out.gm_frequency = Array<f64>(alloc);
     out.phase_margin = Array<f64>(alloc);
@@ -464,7 +497,6 @@ ControlStatus allmargin_tf(ArrayRef<f64> num, ArrayRef<f64> den, AllMarginResult
         const f64 w = keel::pow(10.0, llo + (lhi - llo) * as<f64>(i) / as<f64>(kSteps));
         const c64 g = eval_g_jw(num, den_s, w);
 
-        // Gain crossover: |G| - 1 changes sign or hits 0 exactly at w.
         const f64 a = keel::abs(g_prev) - 1.0;
         const f64 b = keel::abs(g) - 1.0;
         if (keel::is_finite(a) && keel::is_finite(b)) {
@@ -473,12 +505,13 @@ ControlStatus allmargin_tf(ArrayRef<f64> num, ArrayRef<f64> den, AllMarginResult
             } else if (a != 0.0 && (a < 0.0) != (b < 0.0)) {
                 const f64 wc = bisect_root(
                     [&](f64 x) noexcept { return keel::abs(eval_g_jw(num, den_s, x)) - 1.0; },
-                    w_prev, w);
+                    w_prev,
+                    w
+                );
                 record_pm(wc);
             }
         }
 
-        // Phase crossover: Im(G) changes sign or hits 0 exactly at w with Re(G) < 0.
         const f64 ia = g_prev.imag();
         const f64 ib = g.imag();
         if (keel::is_finite(ia) && keel::is_finite(ib)) {
@@ -486,7 +519,8 @@ ControlStatus allmargin_tf(ArrayRef<f64> num, ArrayRef<f64> den, AllMarginResult
                 record_gm(w);
             } else if (ia != 0.0 && (ia < 0.0) != (ib < 0.0)) {
                 const f64 wc = bisect_root(
-                    [&](f64 x) noexcept { return eval_g_jw(num, den_s, x).imag(); }, w_prev, w);
+                    [&](f64 x) noexcept { return eval_g_jw(num, den_s, x).imag(); }, w_prev, w
+                );
                 record_gm(wc);
             }
         }
@@ -515,7 +549,7 @@ ControlStatus allmargin_tf(ArrayRef<f64> num, ArrayRef<f64> den, AllMarginResult
         }
     }
     out.stable = stable;
-    return ControlStatus::kOk;
+    return out;
 }
 
 } // namespace keel::control

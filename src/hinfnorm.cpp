@@ -1,5 +1,6 @@
 #include "keel/control.h"
 
+#include "control_internal.h"
 #include "keel/arena.h"
 #include "keel/array.h"
 #include "keel/linalg.h"
@@ -9,40 +10,41 @@ namespace keel::control {
 
 namespace {
 
-bool all_finite_n(ArrayRef<f64> v, usize cnt) noexcept {
-    for (usize i = 0; i < cnt; ++i) {
-        if (!keel::is_finite(v[i])) return false;
-    }
-    return true;
-}
-
-Array<f64> transpose_mat(ArrayRef<f64> a, usize r, usize c, Allocator* alloc) {
-    Array<f64> t(r * c, 0.0, alloc);
-    for (usize j = 0; j < c; ++j) {
-        for (usize i = 0; i < r; ++i) {
-            t[i * c + j] = a[j * r + i];
-        }
-    }
-    return t;
-}
-
-Array<f64> mul_mat(ArrayRef<f64> a, usize ra, usize ca, ArrayRef<f64> b, usize cb,
-                   Allocator* alloc) {
+Array<f64> mul_mat(
+    ArrayRef<f64> a,
+    usize ra,
+    usize ca,
+    ArrayRef<f64> b,
+    usize cb,
+    Allocator* alloc,
+    keel::linalg::MatrixTranspose ta = keel::linalg::MatrixTranspose::NoTrans,
+    keel::linalg::MatrixTranspose tb = keel::linalg::MatrixTranspose::NoTrans
+) {
+    const usize rows_a = (ta == keel::linalg::MatrixTranspose::NoTrans) ? ra : ca;
+    const usize cols_a = (ta == keel::linalg::MatrixTranspose::NoTrans) ? ca : ra;
+    const usize rows_b = (tb == keel::linalg::MatrixTranspose::NoTrans) ? ca : cb;
+    const usize cols_b = (tb == keel::linalg::MatrixTranspose::NoTrans) ? cb : ca;
     Array<f64> c(ra * cb, 0.0, alloc);
-    (void)matmul(a, ra, ca, b, cb, c.as_mut_ref());
+    if (ra == 0 || ca == 0 || cb == 0) {
+        return c;
+    }
+    (void)keel::linalg::matmul(
+        MatRef<f64>(a, rows_a, cols_a),
+        MatRef<f64>(b, rows_b, cols_b),
+        MutMatRef<f64>(c.as_mut_ref(), ra, cb),
+        ta,
+        tb
+    );
     return c;
 }
 
 bool invert_mat(ArrayRef<f64> a, usize n, Array<f64>& out, Allocator* alloc) {
-    Array<f64> lu(n * n, 0.0, alloc);
-    for (usize i = 0; i < n * n; ++i) {
-        lu[i] = a[i];
-    }
     out = Array<f64>(n * n, 0.0, alloc);
-    for (usize i = 0; i < n; ++i) {
-        out[i * n + i] = 1.0;
-    }
-    return solve_in_place(lu.as_mut_ref(), out.as_mut_ref(), n, n) == ControlStatus::kOk;
+    if (n == 0) return true;
+    return detail::invert_square(
+               MatRef<f64>(a, n, n), MutMatRef<f64>(out.as_mut_ref(), n, n), alloc
+           )
+        .is_ok();
 }
 
 // Exact largest singular value via SVD.
@@ -53,10 +55,8 @@ f64 sigma_max(ArrayRef<f64> m, usize r, usize c, Allocator* alloc) {
     const usize mn = keel::min(r, c);
     ArenaTemp scratch = keel::get_scratch(alloc);
     Allocator* sa = scratch.allocator();
-    Array<f64> u(r * r, 0.0, sa);
     Array<f64> s(mn, 0.0, sa);
-    Array<f64> v(c * c, 0.0, sa);
-    keel::linalg::svd_full(m.data(), r, c, u.data(), s.data(), v.data(), sa);
+    (void)keel::linalg::svd_values(MatRef<f64>(m, r, c), s.as_mut_ref(), sa);
     return s[0];
 }
 
@@ -71,7 +71,12 @@ Array<c64> eig_via_schur(ArrayRef<f64> m, usize n, Allocator* alloc) {
     Allocator* sa = scratch.allocator();
     Array<f64> u(n * n, 0.0, sa);
     Array<f64> t(n * n, 0.0, sa);
-    keel::linalg::schur_real(m.data(), n, u.data(), t.data(), sa);
+    (void)keel::linalg::schur_real(
+        MatRef<f64>(m, n, n),
+        MutMatRef<f64>(u.as_mut_ref(), n, n),
+        MutMatRef<f64>(t.as_mut_ref(), n, n),
+        sa
+    );
 
     usize i = 0;
     while (i < n) {
@@ -101,16 +106,26 @@ Array<c64> eig_via_schur(ArrayRef<f64> m, usize n, Allocator* alloc) {
     return ev;
 }
 
-bool has_imag_eig(ArrayRef<f64> a, ArrayRef<f64> b, ArrayRef<f64> c, ArrayRef<f64> d, usize n,
-                  usize m, usize p, f64 gamma, f64 sig_d, Allocator* alloc) {
+bool has_imag_eig(
+    ArrayRef<f64> a,
+    ArrayRef<f64> b,
+    ArrayRef<f64> c,
+    ArrayRef<f64> d,
+    usize n,
+    usize m,
+    usize p,
+    f64 gamma,
+    f64 sig_d,
+    Allocator* alloc
+) {
     if (gamma <= sig_d * (1.0 + 1e-12)) {
         return true;
     }
     ArenaTemp scratch = keel::get_scratch(alloc);
     Allocator* sa = scratch.allocator();
 
-    const Array<f64> dt = transpose_mat(d, p, m, sa);
-    const Array<f64> dtd = mul_mat(dt.as_ref(), m, p, d, m, sa);
+    using keel::linalg::MatrixTranspose;
+    const Array<f64> dtd = mul_mat(d, m, p, d, m, sa, MatrixTranspose::Trans, MatrixTranspose::NoTrans);
     Array<f64> r(m * m, 0.0, sa);
     for (usize i = 0; i < m * m; ++i) {
         r[i] = -dtd[i];
@@ -123,11 +138,9 @@ bool has_imag_eig(ArrayRef<f64> a, ArrayRef<f64> b, ArrayRef<f64> c, ArrayRef<f6
         return true;
     }
 
-    const Array<f64> bt = transpose_mat(b, n, m, sa);
-    const Array<f64> ct = transpose_mat(c, p, n, sa);
-
     // Abar = A + B * Ri * D^T * C
-    const Array<f64> ri_dt = mul_mat(ri.as_ref(), m, m, dt.as_ref(), p, sa);
+    const Array<f64> ri_dt =
+        mul_mat(ri.as_ref(), m, m, d, p, sa, MatrixTranspose::NoTrans, MatrixTranspose::Trans);
     const Array<f64> b_ri_dt = mul_mat(b, n, m, ri_dt.as_ref(), p, sa);
     Array<f64> abar = mul_mat(b_ri_dt.as_ref(), n, p, c, n, sa);
     for (usize i = 0; i < n * n; ++i) {
@@ -135,17 +148,20 @@ bool has_imag_eig(ArrayRef<f64> a, ArrayRef<f64> b, ArrayRef<f64> c, ArrayRef<f6
     }
 
     // B * Ri * B^T
-    const Array<f64> ri_bt = mul_mat(ri.as_ref(), m, m, bt.as_ref(), n, sa);
+    const Array<f64> ri_bt =
+        mul_mat(ri.as_ref(), m, m, b, n, sa, MatrixTranspose::NoTrans, MatrixTranspose::Trans);
     const Array<f64> b_ri_bt = mul_mat(b, n, m, ri_bt.as_ref(), n, sa);
 
     // C^T * (I + D * Ri * D^T) * C
     const Array<f64> d_ri = mul_mat(d, p, m, ri.as_ref(), m, sa);
-    Array<f64> d_ri_dt = mul_mat(d_ri.as_ref(), p, m, dt.as_ref(), p, sa);
+    Array<f64> d_ri_dt =
+        mul_mat(d_ri.as_ref(), p, m, d, p, sa, MatrixTranspose::NoTrans, MatrixTranspose::Trans);
     for (usize i = 0; i < p; ++i) {
         d_ri_dt[i * p + i] += 1.0;
     }
     const Array<f64> mid_c = mul_mat(d_ri_dt.as_ref(), p, p, c, n, sa);
-    const Array<f64> cmid = mul_mat(ct.as_ref(), n, p, mid_c.as_ref(), n, sa);
+    const Array<f64> cmid =
+        mul_mat(c, n, p, mid_c.as_ref(), n, sa, MatrixTranspose::Trans, MatrixTranspose::NoTrans);
 
     // Assemble 2n x 2n Hamiltonian M(gamma) = [Abar, B*Ri*B^T; -Cmid, -Abar^T].
     const usize k = 2 * n;
@@ -175,37 +191,45 @@ bool has_imag_eig(ArrayRef<f64> a, ArrayRef<f64> b, ArrayRef<f64> c, ArrayRef<f6
 
 } // namespace
 
-ControlStatus hinfnorm(ArrayRef<f64> a_in, ArrayRef<f64> b_in, ArrayRef<f64> c_in,
-                       ArrayRef<f64> d_in, usize n, usize m, usize p, bool discrete, f64& norm_out,
-                       Allocator* alloc) {
-    if ((n > 0 && (a_in.size() / n < n || n > Limits<usize>::kMax / 4u ||
-                   (2u * n) > Limits<usize>::kMax / (2u * n))) ||
-        (n > 0 && m > 0 && b_in.size() / m < n) || (n > 0 && p > 0 && c_in.size() / n < p) ||
-        (m > 0 && p > 0 && d_in.size() / m < p)) {
-        return ControlStatus::kInvalidArgument;
+Result<f64> hinfnorm(
+    MatRef<f64> a_in,
+    MatRef<f64> b_in,
+    MatRef<f64> c_in,
+    MatRef<f64> d_in,
+    bool discrete,
+    Allocator* alloc
+) {
+    usize n = 0, m = 0, p = 0;
+    if (!detail::resolve_ss_dims(a_in, b_in, c_in, d_in, n, m, p, true)) {
+        return Error{ErrorCode::InvalidArgument};
     }
-    if (!all_finite_n(a_in, n * n) || !all_finite_n(b_in, n * m) || !all_finite_n(c_in, p * n) ||
-        !all_finite_n(d_in, p * m)) {
-        return ControlStatus::kInvalidArgument;
+    if (n > 0 && (n > Limits<usize>::kMax / 4u || (2u * n) > Limits<usize>::kMax / (2u * n))) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if (!detail::all_finite_mat(a_in) || !detail::all_finite_mat(b_in) ||
+        !detail::all_finite_mat(c_in) || !detail::all_finite_mat(d_in)) {
+        return Error{ErrorCode::InvalidArgument};
     }
 
     ArenaTemp scratch = keel::get_scratch(alloc);
     Allocator* sa = scratch.allocator();
     const f64 inf = Limits<f64>::infinity();
-    f64 sig_d = sigma_max(d_in, p, m, sa);
-    if (n == 0) {
-        norm_out = sig_d;
-        return ControlStatus::kOk;
+
+    Array<f64> d(p * m, 0.0, sa);
+    if (!d_in.empty()) {
+        for (usize j = 0; j < m; ++j) {
+            for (usize i = 0; i < p; ++i) d[j * p + i] = d_in(i, j);
+        }
     }
 
-    Array<f64> a(n * n, 0.0, sa);
-    Array<f64> b(n * m, 0.0, sa);
-    Array<f64> c(p * n, 0.0, sa);
-    Array<f64> d(p * m, 0.0, sa);
-    for (usize i = 0; i < n * n; ++i) a[i] = a_in[i];
-    for (usize i = 0; i < n * m; ++i) b[i] = b_in[i];
-    for (usize i = 0; i < p * n; ++i) c[i] = c_in[i];
-    for (usize i = 0; i < p * m; ++i) d[i] = d_in[i];
+    f64 sig_d = sigma_max(d.as_ref(), p, m, sa);
+    if (n == 0) {
+        return sig_d;
+    }
+
+    Array<f64> a = Array<f64>::from(ArrayRef<f64>(a_in.data(), n * n), sa);
+    Array<f64> b = Array<f64>::from(ArrayRef<f64>(b_in.data(), n * m), sa);
+    Array<f64> c = Array<f64>::from(ArrayRef<f64>(c_in.data(), p * n), sa);
 
     if (discrete) {
         const Array<c64> ev = eig_via_schur(a.as_ref(), n, sa);
@@ -214,8 +238,7 @@ ControlStatus hinfnorm(ArrayRef<f64> a_in, ArrayRef<f64> b_in, ArrayRef<f64> c_i
             max_abs = keel::max(max_abs, keel::abs(ev[i]));
         }
         if (max_abs >= 1.0 - 1e-9) {
-            norm_out = inf;
-            return ControlStatus::kOk;
+            return inf;
         }
 
         // Isometric bilinear transform z = (1 + s) / (1 - s).
@@ -227,8 +250,7 @@ ControlStatus hinfnorm(ArrayRef<f64> a_in, ArrayRef<f64> b_in, ArrayRef<f64> c_i
         }
         Array<f64> mi(sa);
         if (!invert_mat(mat_m.as_ref(), n, mi, sa)) {
-            norm_out = inf;
-            return ControlStatus::kOk;
+            return inf;
         }
         Array<f64> ac = mul_mat(a_minus_i.as_ref(), n, n, mi.as_ref(), n, sa);
         Array<f64> mi_b = mul_mat(mi.as_ref(), n, n, b.as_ref(), m, sa);
@@ -251,8 +273,7 @@ ControlStatus hinfnorm(ArrayRef<f64> a_in, ArrayRef<f64> b_in, ArrayRef<f64> c_i
             max_re = keel::max(max_re, ev[i].real());
         }
         if (max_re >= -1e-9) {
-            norm_out = inf;
-            return ControlStatus::kOk;
+            return inf;
         }
     }
 
@@ -277,8 +298,7 @@ ControlStatus hinfnorm(ArrayRef<f64> a_in, ArrayRef<f64> b_in, ArrayRef<f64> c_i
     while (has_imag_eig(a.as_ref(), b.as_ref(), c.as_ref(), d.as_ref(), n, m, p, hi, sig_d, sa)) {
         hi *= 2.0;
         if (++grow > 80) {
-            norm_out = inf;
-            return ControlStatus::kOk;
+            return inf;
         }
     }
 
@@ -296,8 +316,7 @@ ControlStatus hinfnorm(ArrayRef<f64> a_in, ArrayRef<f64> b_in, ArrayRef<f64> c_i
             break;
         }
     }
-    norm_out = 0.5 * (lo + hi);
-    return ControlStatus::kOk;
+    return 0.5 * (lo + hi);
 }
 
 } // namespace keel::control

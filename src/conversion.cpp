@@ -1,7 +1,9 @@
 #include "keel/control.h"
 
+#include "control_internal.h"
 #include "keel/arena.h"
 #include "keel/array.h"
+#include "keel/linalg.h"
 #include "keel/math.h"
 #include "keel/poly.h"
 
@@ -17,26 +19,19 @@ ArrayRef<f64> strip_leading_zeros(ArrayRef<f64> v) noexcept {
     return v.slice(i);
 }
 
-bool all_finite(ArrayRef<f64> v) noexcept {
-    for (usize i = 0; i < v.size(); ++i) {
-        if (!keel::is_finite(v[i])) return false;
-    }
-    return true;
-}
-
 } // namespace
 
-ControlStatus tf2ss(ArrayRef<f64> num, ArrayRef<f64> den, StateSpace& out, Allocator* alloc) {
-    if (!all_finite(num) || !all_finite(den)) {
-        return ControlStatus::kInvalidArgument;
+Result<StateSpace> tf2ss(ArrayRef<f64> num, ArrayRef<f64> den, Allocator* alloc) {
+    if (!detail::all_finite(num) || !detail::all_finite(den)) {
+        return Error{ErrorCode::InvalidArgument};
     }
     const ArrayRef<f64> num_s = strip_leading_zeros(num);
     const ArrayRef<f64> den_s = strip_leading_zeros(den);
     if (den_s.empty() || den_s[0] == 0.0) {
-        return ControlStatus::kInvalidArgument;
+        return Error{ErrorCode::InvalidArgument};
     }
     if (num_s.size() > den_s.size()) {
-        return ControlStatus::kInvalidArgument;
+        return Error{ErrorCode::InvalidArgument};
     }
 
     ArenaTemp scratch = keel::get_scratch(alloc);
@@ -54,6 +49,7 @@ ControlStatus tf2ss(ArrayRef<f64> num, ArrayRef<f64> den, StateSpace& out, Alloc
     }
 
     const usize n = m - 1;
+    StateSpace out;
     out.n = n;
     out.a = Array<f64>(n * n, 0.0, alloc);
     out.b = Array<f64>(n, 0.0, alloc);
@@ -61,7 +57,7 @@ ControlStatus tf2ss(ArrayRef<f64> num, ArrayRef<f64> den, StateSpace& out, Alloc
     out.d = b.empty() ? 0.0 : b[0];
 
     if (n == 0) {
-        return ControlStatus::kOk;
+        return out;
     }
 
     // Controllable canonical form (column-major).
@@ -75,49 +71,62 @@ ControlStatus tf2ss(ArrayRef<f64> num, ArrayRef<f64> den, StateSpace& out, Alloc
     for (usize k = 0; k < n; ++k) {
         out.c[k] = b[n - k] - b[0] * a[n - k];
     }
-    return ControlStatus::kOk;
+    return out;
 }
 
-ControlStatus ss2tf(ArrayRef<f64> a, ArrayRef<f64> b, ArrayRef<f64> c, f64 d_scalar, usize n,
-                    usize nu, usize iu, Array<f64>& num_out, Array<f64>& den_out,
-                    Allocator* alloc) {
-    const usize eff_nu = (nu == 0) ? 1 : nu;
-    if (iu >= eff_nu || !keel::is_finite(d_scalar) || (n > 0 && a.size() / n < n) || c.size() < n) {
-        return ControlStatus::kInvalidArgument;
+Result<TransferFunction> ss2tf(
+    MatRef<f64> a,
+    MatRef<f64> b,
+    ArrayRef<f64> c,
+    f64 d_scalar,
+    usize iu,
+    Allocator* alloc
+) {
+    if (a.rows() != a.cols() || !keel::is_finite(d_scalar)) {
+        return Error{ErrorCode::InvalidArgument};
     }
-    if (n > 0 && b.size() / n < iu + 1) {
-        return ControlStatus::kInvalidArgument;
+    const usize n = a.rows();
+    if (c.size() < n) {
+        return Error{ErrorCode::InvalidArgument};
     }
 
     if (n == 0) {
-        den_out = Array<f64>(1, 1.0, alloc);
-        if (d_scalar != 0.0) {
-            num_out = Array<f64>(1, d_scalar, alloc);
-        } else {
-            num_out = Array<f64>(alloc);
+        if (!b.empty()) {
+            return Error{ErrorCode::InvalidArgument};
         }
-        return ControlStatus::kOk;
+        TransferFunction tf;
+        tf.den = Array<f64>(1, 1.0, alloc);
+        if (d_scalar != 0.0) {
+            tf.num = Array<f64>(1, d_scalar, alloc);
+        } else {
+            tf.num = Array<f64>(alloc);
+        }
+        return tf;
     }
 
-    for (usize i = 0; i < n * n; ++i) {
-        if (!keel::is_finite(a[i])) return ControlStatus::kInvalidArgument;
+    if (b.rows() != n || iu >= b.cols()) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if (!detail::all_finite_mat(a) || !detail::all_finite(c.slice(0, n))) {
+        return Error{ErrorCode::InvalidArgument};
     }
     for (usize i = 0; i < n; ++i) {
-        if (!keel::is_finite(b[iu * n + i]) || !keel::is_finite(c[i])) {
-            return ControlStatus::kInvalidArgument;
+        if (!keel::is_finite(b(i, iu))) {
+            return Error{ErrorCode::InvalidArgument};
         }
     }
 
     ArenaTemp scratch = keel::get_scratch(alloc);
-    Array<f64> bv(n, 0.0, scratch.allocator());
+    Allocator* sa = scratch.allocator();
+    Array<f64> bv(n, 0.0, sa);
     for (usize i = 0; i < n; ++i) {
-        bv[i] = b[iu * n + i];
+        bv[i] = b(i, iu);
     }
 
     // Faddeev-LeVerrier: M_0 = I, c_k = -(1/k) * tr(A * M_{k-1}), M_k = A * M_{k-1} + c_k * I.
-    Array<f64> m_cur(n * n, 0.0, scratch.allocator());
-    Array<f64> am(n * n, 0.0, scratch.allocator());
-    Array<f64> mb(n, 0.0, scratch.allocator());
+    Array<f64> m_cur(n * n, 0.0, sa);
+    Array<f64> am(n * n, 0.0, sa);
+    Array<f64> mb(n, 0.0, sa);
     for (usize i = 0; i < n; ++i) {
         m_cur[i * n + i] = 1.0;
     }
@@ -126,7 +135,6 @@ ControlStatus ss2tf(ArrayRef<f64> a, ArrayRef<f64> b, ArrayRef<f64> c, f64 d_sca
     coeff[0] = 1.0;
     Array<f64> num_acc(n, 0.0, alloc);
 
-    // k = 0: C * I * B
     {
         f64 cb = 0.0;
         for (usize i = 0; i < n; ++i) {
@@ -136,10 +144,10 @@ ControlStatus ss2tf(ArrayRef<f64> a, ArrayRef<f64> b, ArrayRef<f64> c, f64 d_sca
     }
 
     for (usize k = 1; k <= n; ++k) {
-        const ControlStatus st = matmul(a, n, n, m_cur.as_ref(), n, am.as_mut_ref());
-        if (st != ControlStatus::kOk) {
-            return st;
-        }
+        const Error err = keel::linalg::matmul(
+            a, MatRef<f64>(m_cur.as_ref(), n, n), MutMatRef<f64>(am.as_mut_ref(), n, n)
+        );
+        if (!err.is_ok()) return err;
         f64 tr = 0.0;
         for (usize i = 0; i < n; ++i) {
             tr += am[i * n + i];
@@ -170,30 +178,35 @@ ControlStatus ss2tf(ArrayRef<f64> a, ArrayRef<f64> b, ArrayRef<f64> c, f64 d_sca
         }
     }
 
+    TransferFunction tf;
     if (d_scalar != 0.0) {
-        num_out = Array<f64>(n + 1, 0.0, alloc);
+        tf.num = Array<f64>(n + 1, 0.0, alloc);
         for (usize i = 0; i <= n; ++i) {
-            num_out[i] = d_scalar * coeff[i];
+            tf.num[i] = d_scalar * coeff[i];
         }
         for (usize k = 0; k < n; ++k) {
-            num_out[k + 1] += num_acc[k];
+            tf.num[k + 1] += num_acc[k];
         }
     } else {
-        num_out = keel::move(num_acc);
+        tf.num = keel::move(num_acc);
     }
-    den_out = keel::move(coeff);
-    return ControlStatus::kOk;
+    tf.den = keel::move(coeff);
+    return tf;
 }
 
-ControlStatus minreal_tf(ArrayRef<f64> num, ArrayRef<f64> den, f64 tol, Array<f64>& num_out,
-                         Array<f64>& den_out, Allocator* alloc) {
-    if (keel::is_nan(tol) || !all_finite(num) || !all_finite(den)) {
-        return ControlStatus::kInvalidArgument;
+Result<TransferFunction> minreal_tf(
+    ArrayRef<f64> num,
+    ArrayRef<f64> den,
+    f64 tol,
+    Allocator* alloc
+) {
+    if (keel::is_nan(tol) || !detail::all_finite(num) || !detail::all_finite(den)) {
+        return Error{ErrorCode::InvalidArgument};
     }
     const ArrayRef<f64> num_s = strip_leading_zeros(num);
     const ArrayRef<f64> den_s = strip_leading_zeros(den);
     if (den_s.empty() || den_s[0] == 0.0) {
-        return ControlStatus::kInvalidArgument;
+        return Error{ErrorCode::InvalidArgument};
     }
     if (tol <= 0.0) {
         tol = keel::sqrt(Limits<f64>::kEpsilon);
@@ -237,15 +250,16 @@ ControlStatus minreal_tf(ArrayRef<f64> num, ArrayRef<f64> den, f64 tol, Array<f6
         }
     }
 
-    num_out = keel::poly::from_roots(rem_z.as_ref(), alloc);
-    for (usize i = 0; i < num_out.size(); ++i) {
-        num_out[i] *= num_lead;
+    TransferFunction tf;
+    tf.num = keel::poly::from_roots(rem_z.as_ref(), alloc);
+    for (usize i = 0; i < tf.num.size(); ++i) {
+        tf.num[i] *= num_lead;
     }
-    den_out = keel::poly::from_roots(rem_p.as_ref(), alloc);
-    for (usize i = 0; i < den_out.size(); ++i) {
-        den_out[i] *= den_lead;
+    tf.den = keel::poly::from_roots(rem_p.as_ref(), alloc);
+    for (usize i = 0; i < tf.den.size(); ++i) {
+        tf.den[i] *= den_lead;
     }
-    return ControlStatus::kOk;
+    return tf;
 }
 
 } // namespace keel::control
