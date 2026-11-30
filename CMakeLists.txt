@@ -18,7 +18,7 @@ if(NOT TARGET keel::keel)
     FetchContent_Declare(
         keel
         GIT_REPOSITORY https://github.com/keelcpp/keel.git
-        GIT_TAG        4045dc6a01ab71cb4dc6aefc431bf77120e84de5
+        GIT_TAG        88be20a220cc77d29546d46054f70377ac2e0713
     )
     FetchContent_MakeAvailable(keel)
 endif()
@@ -41,7 +41,7 @@ if(NOT TARGET keel::poly)
     FetchContent_Declare(
         keel_poly
         GIT_REPOSITORY https://github.com/keelcpp/poly.git
-        GIT_TAG        a31f9c250f6a2d052e395abcfbdf95c59e7a6f67
+        GIT_TAG        48ddd9946acbbb3ecefb2897a3d3c883418ad827
     )
     FetchContent_MakeAvailable(keel_poly)
 endif()
@@ -64,7 +64,7 @@ if(NOT TARGET keel::linalg)
     FetchContent_Declare(
         keel_linalg
         GIT_REPOSITORY https://github.com/keelcpp/linalg.git
-        GIT_TAG        73638c6bb188aaadab2e86e0d56d28e4b481ad99
+        GIT_TAG        eb23b9c594ce01560cdfb751736072c304b611e1
     )
     FetchContent_MakeAvailable(keel_linalg)
 endif()
