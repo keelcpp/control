@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 project(keel_control VERSION 1.0.0 LANGUAGES CXX)
 
 option(KEEL_CONTROL_NO_EXCEPTIONS_RTTI "Compile keel_control without C++ exceptions and RTTI" OFF)
+option(KEEL_CONTROL_WARNINGS_AS_ERRORS "Treat compiler warnings as errors in keel_control" ${PROJECT_IS_TOP_LEVEL})
 option(KEEL_CONTROL_BUILD_TESTS "Build keel_control unit tests and header purity checks" ${PROJECT_IS_TOP_LEVEL})
 
 if(NOT TARGET keel::keel)
@@ -18,7 +19,7 @@ if(NOT TARGET keel::keel)
     FetchContent_Declare(
         keel
         GIT_REPOSITORY https://github.com/keelcpp/keel.git
-        GIT_TAG        9e165f4b9004d8b46dd15a683b9b7d192bcc7843
+        GIT_TAG        befcdeb5e42861791535c3a22948cf14f3b50241
     )
     FetchContent_MakeAvailable(keel)
 endif()
@@ -41,7 +42,7 @@ if(NOT TARGET keel::poly)
     FetchContent_Declare(
         keel_poly
         GIT_REPOSITORY https://github.com/keelcpp/poly.git
-        GIT_TAG        dd47224dca0a5fa75535b52dab878504cc6711c0
+        GIT_TAG        38ea8ba5b265d4d5143241a2178c742578422069
     )
     FetchContent_MakeAvailable(keel_poly)
 endif()
@@ -64,7 +65,7 @@ if(NOT TARGET keel::linalg)
     FetchContent_Declare(
         keel_linalg
         GIT_REPOSITORY https://github.com/keelcpp/linalg.git
-        GIT_TAG        964742186dc39b77b6eb41cb60c30fb0189e68ba
+        GIT_TAG        39dcf46782966abeb9ce8893f55cfa0c2b2fcef0
     )
     FetchContent_MakeAvailable(keel_linalg)
 endif()
@@ -102,7 +103,6 @@ target_include_directories(keel_control PUBLIC
 )
 
 if(MSVC)
-    target_compile_options(keel_control PRIVATE /W4 /utf-8)
     if(KEEL_CONTROL_NO_EXCEPTIONS_RTTI)
         string(REGEX REPLACE "/EH[a-z]+" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
         string(REGEX REPLACE "/GR" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
@@ -110,7 +110,6 @@ if(MSVC)
         target_compile_definitions(keel_control PUBLIC _HAS_EXCEPTIONS=0)
     endif()
 else()
-    target_compile_options(keel_control PRIVATE -Wall -Wextra -Wpedantic)
     if(KEEL_CONTROL_NO_EXCEPTIONS_RTTI)
         target_compile_options(keel_control PUBLIC -fno-exceptions -fno-rtti)
     endif()
@@ -120,17 +119,20 @@ if(KEEL_CONTROL_BUILD_TESTS)
     enable_testing()
 endif()
 
-if(COMMAND keel_enforce_guidelines)
-    keel_enforce_guidelines(keel_control
-        SCOPE ALL
-        BAN_RAW_INTS ALL
-        BAN_RAW_FLOATS ALL
-        HEADERS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/include"
-        STANDALONE_HEADERS ${KEEL_CONTROL_BUILD_TESTS}
-        TEST_NAME test_guidelines_headers
-        WARNINGS OFF
-    )
-endif()
+keel_enforce_guidelines(keel_control
+    SCOPE ALL
+    BAN_STL ON
+    BAN_RAW_INTS ALL
+    BAN_RAW_FLOATS ALL
+    BAN_ARITHMETIC_STATIC_CAST ALL
+    ALLOW_STDEXCEPT OFF
+    HEADERS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    SCAN_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    STANDALONE_HEADERS ${KEEL_CONTROL_BUILD_TESTS}
+    TEST_NAME test_guidelines_headers
+    WARNINGS ON
+    WARNINGS_AS_ERRORS ${KEEL_CONTROL_WARNINGS_AS_ERRORS}
+)
 
 include(CMakePackageConfigHelpers)
 install(TARGETS keel_control EXPORT keel_controlTargets
@@ -163,19 +165,16 @@ install(FILES
 if(KEEL_CONTROL_BUILD_TESTS)
     add_executable(test_control tests/test_control.cpp)
     target_link_libraries(test_control PRIVATE keel::control keel::linalg)
-    if(MSVC)
-        target_compile_options(test_control PRIVATE /W4 /utf-8)
-    else()
-        target_compile_options(test_control PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if(COMMAND keel_enforce_guidelines)
-        keel_enforce_guidelines(test_control
-            SCOPE ALL
-            BAN_RAW_INTS ALL
-            BAN_RAW_FLOATS ALL
-            WARNINGS OFF
-        )
-    endif()
+    keel_enforce_guidelines(test_control
+        SCOPE ALL
+        BAN_STL ON
+        BAN_RAW_INTS ALL
+        BAN_RAW_FLOATS ALL
+        BAN_ARITHMETIC_STATIC_CAST ALL
+        ALLOW_STDEXCEPT OFF
+        WARNINGS ON
+        WARNINGS_AS_ERRORS ${KEEL_CONTROL_WARNINGS_AS_ERRORS}
+    )
     add_test(NAME test_control COMMAND test_control)
 
     get_target_property(KEEL_CORE_INC_DIRS keel::keel INTERFACE_INCLUDE_DIRECTORIES)
