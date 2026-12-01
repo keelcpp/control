@@ -19,7 +19,7 @@ if(NOT TARGET keel::keel)
     FetchContent_Declare(
         keel
         GIT_REPOSITORY https://github.com/keelcpp/keel.git
-        GIT_TAG        befcdeb5e42861791535c3a22948cf14f3b50241
+        GIT_TAG        66383c8534eedeca2f82d1bf4d12b3b0bbcc12b1
     )
     FetchContent_MakeAvailable(keel)
 endif()
@@ -65,7 +65,7 @@ if(NOT TARGET keel::linalg)
     FetchContent_Declare(
         keel_linalg
         GIT_REPOSITORY https://github.com/keelcpp/linalg.git
-        GIT_TAG        c5b3bdf37eac67fa13ef408c1d5daf6381d9cd00
+        GIT_TAG        87921983d5d6337fcc18d9a63deab17b8768c0d2
     )
     FetchContent_MakeAvailable(keel_linalg)
 endif()
