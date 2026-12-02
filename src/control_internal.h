@@ -2,11 +2,15 @@
 
 #include "keel/arena.h"
 #include "keel/array.h"
-#include "keel/control.h"
 #include "keel/linalg.h"
 #include "keel/math.h"
+#include "stem/control.h"
 
-namespace keel::control::detail {
+namespace stem::control::detail {
+
+using keel::ArenaTemp;
+using keel::ErrorCode;
+using keel::i32;
 
 [[nodiscard]] inline bool is_finite_scalar(f64 v) noexcept { return keel::is_finite(v); }
 [[nodiscard]] inline bool is_finite_scalar(c64 v) noexcept {
@@ -140,4 +144,4 @@ template <typename T>
     return solve_square_in_place(MutMatRef<f64>(lu.as_mut_ref(), n, n), out, sa);
 }
 
-} // namespace keel::control::detail
+} // namespace stem::control::detail

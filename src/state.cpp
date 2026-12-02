@@ -1,11 +1,13 @@
-#include "keel/control.h"
+#include "stem/control.h"
 
 #include "control_internal.h"
 #include "keel/arena.h"
 #include "keel/array.h"
 #include "keel/math.h"
 
-namespace keel::control {
+using namespace keel;
+
+namespace stem::control {
 
 namespace {
 
@@ -262,4 +264,4 @@ Error covar(
     );
 }
 
-} // namespace keel::control
+} // namespace stem::control

@@ -1,11 +1,13 @@
-#include "keel/control.h"
+#include "stem/control.h"
 
 #include "keel/arena.h"
 #include "keel/array.h"
 #include "keel/math.h"
-#include "keel/poly.h"
+#include "stem/poly.h"
 
-namespace keel::control {
+using namespace keel;
+
+namespace stem::control {
 
 namespace {
 
@@ -286,7 +288,7 @@ Error bode_tf(
                     return ang;
                 }
                 KEEL_TRY_ASSIGN(const Array<c64> rts,
-                                keel::poly::roots(c.slice(start, end - start), scratch.allocator()));
+                                stem::poly::roots(c.slice(start, end - start), scratch.allocator()));
                 for (usize k = 0; k < rts.size(); ++k) {
                     const c64 r = rts[k];
                     if (keel::abs(r.imag()) <= 1e-9 * keel::max(1.0, keel::abs(r.real()))) {
@@ -382,7 +384,7 @@ Error rlocus_tf(
         for (usize i = 0; i < den.size(); ++i) {
             cpoly[i] = den[i] + k * num_aligned[i];
         }
-        KEEL_TRY_ASSIGN(const Array<c64> rts, keel::poly::roots(cpoly.as_ref(), sa));
+        KEEL_TRY_ASSIGN(const Array<c64> rts, stem::poly::roots(cpoly.as_ref(), sa));
         for (usize j = 0; j < n; ++j) {
             roots_out(row, j) = (j < rts.size()) ? rts[j] : c64(0.0, 0.0);
         }
@@ -448,7 +450,7 @@ Result<AllMarginResult> allmargin_tf(ArrayRef<f64> num, ArrayRef<f64> den, Alloc
             if (c.size() < 2) {
                 return Error::ok();
             }
-            KEEL_TRY_ASSIGN(const Array<c64> rts, keel::poly::roots(c, sa));
+            KEEL_TRY_ASSIGN(const Array<c64> rts, stem::poly::roots(c, sa));
             for (usize i = 0; i < rts.size(); ++i) {
                 const f64 m = keel::abs(rts[i]);
                 if (m > 1e-9 && keel::is_finite(m)) {
@@ -555,7 +557,7 @@ Result<AllMarginResult> allmargin_tf(ArrayRef<f64> num, ArrayRef<f64> den, Alloc
     }
     const ArrayRef<f64> cl_trim = strip_leading(cl.as_ref());
     if (cl_trim.size() >= 2) {
-        KEEL_TRY_ASSIGN(const Array<c64> rts, keel::poly::roots(cl_trim, sa));
+        KEEL_TRY_ASSIGN(const Array<c64> rts, stem::poly::roots(cl_trim, sa));
         for (usize i = 0; i < rts.size(); ++i) {
             if (rts[i].real() >= -1e-9) {
                 stable = false;
@@ -567,4 +569,4 @@ Result<AllMarginResult> allmargin_tf(ArrayRef<f64> num, ArrayRef<f64> den, Alloc
     return out;
 }
 
-} // namespace keel::control
+} // namespace stem::control

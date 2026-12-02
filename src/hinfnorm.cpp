@@ -1,4 +1,4 @@
-#include "keel/control.h"
+#include "stem/control.h"
 
 #include "control_internal.h"
 #include "keel/arena.h"
@@ -6,7 +6,9 @@
 #include "keel/linalg.h"
 #include "keel/math.h"
 
-namespace keel::control {
+using namespace keel;
+
+namespace stem::control {
 
 namespace {
 
@@ -333,4 +335,4 @@ Result<f64> hinfnorm(
     return 0.5 * (lo + hi);
 }
 
-} // namespace keel::control
+} // namespace stem::control

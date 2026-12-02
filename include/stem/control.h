@@ -9,7 +9,20 @@
 #include "keel/ref.h"
 #include "keel/result.h"
 
-namespace keel::control {
+namespace stem::control {
+
+using keel::Allocator;
+using keel::Array;
+using keel::ArrayRef;
+using keel::c64;
+using keel::Error;
+using keel::f64;
+using keel::MatRef;
+using keel::MutArrayRef;
+using keel::MutMatRef;
+using keel::Result;
+using keel::u8;
+using keel::usize;
 
 enum class GramType : u8 {
     Controllability = 0,
@@ -452,4 +465,4 @@ struct AllMarginResult {
     Allocator* alloc = nullptr
 );
 
-} // namespace keel::control
+} // namespace stem::control

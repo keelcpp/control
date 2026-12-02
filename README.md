@@ -1,4 +1,4 @@
-# keel::control
+# stem::control
 
 Zero-STL C++20 control-systems numerical kernels built on [`keel`](https://github.com/keelcpp/keel).
 
@@ -13,10 +13,24 @@ Zero-STL C++20 control-systems numerical kernels built on [`keel`](https://githu
 - **Time-Domain Simulation**: `pick_time_grid`, `simulate_siso`, `simulate_mimo` (FOH continuous / discrete), and `step_info`.
 - **Frequency-Domain, Margins & Robust Norms**: `damp`, `evalfr_tf`, `freqresp_tf`, `pick_freq_grid`, `bode_tf`, `nyquist_tf`, `rlocus_tf`, `margin_from_bode`, `allmargin_tf`, and Bruinsma–Steinbuch `hinfnorm`.
 
+## Usage
+
+```cpp
+#include <stem/control.h>
+```
+
 ## Build & Test
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ctest --test-dir build --output-on-failure
+```
+
+`-fno-exceptions -fno-rtti` build:
+
+```bash
+cmake -S . -B build-noeh -DCMAKE_BUILD_TYPE=Release -DSTEM_CONTROL_NO_EXCEPTIONS_RTTI=ON
+cmake --build build-noeh -j
+ctest --test-dir build-noeh --output-on-failure
 ```

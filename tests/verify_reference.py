@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Differential reference verification for keel::control against SciPy/NumPy and MATLAB R2025b."""
+"""Differential reference verification for stem::control against SciPy/NumPy and MATLAB R2025b."""
 
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -10,6 +11,10 @@ from scipy import linalg as sc_la
 
 
 def find_exe() -> Path:
+    if len(sys.argv) > 1:
+        p = Path(sys.argv[1])
+        if p.exists():
+            return p
     root = Path(__file__).resolve().parent.parent
     candidates = [
         root / "build" / "Release" / "test_control.exe",
@@ -185,7 +190,12 @@ def main() -> int:
     exe = find_exe()
     proc = subprocess.run([str(exe), "--dump-ref"], capture_output=True, text=True, check=True)
     keel_kv = parse_kv(proc.stdout)
-    mat_kv = run_matlab_ref()
+    has_matlab = shutil.which("matlab") is not None
+    if has_matlab:
+        mat_kv = run_matlab_ref()
+    else:
+        print("  [SKIP] MATLAB not found on PATH")
+        mat_kv = {}
 
     passed = 0
     failed = 0
@@ -207,9 +217,10 @@ def main() -> int:
             failed += 1
 
     # 1. Numerics & Lyapunov (MATLAB + SciPy)
-    for k in ["EXPM_3", "CHARPOLY_3", "CTRB_3", "OBSV_3", "LYAP_3", "DLYAP_2"]:
-        check_close(f"MATLAB:{k}", parse_f64(keel_kv[k]), parse_f64(mat_kv[k]), 1e-11, 1e-11)
-    check_close("MATLAB:LYAP_C64_2", parse_c64(keel_kv["LYAP_C64_2"]), parse_c64(mat_kv["LYAP_C64_2"]), 1e-11, 1e-11)
+    if has_matlab:
+        for k in ["EXPM_3", "CHARPOLY_3", "CTRB_3", "OBSV_3", "LYAP_3", "DLYAP_2"]:
+            check_close(f"MATLAB:{k}", parse_f64(keel_kv[k]), parse_f64(mat_kv[k]), 1e-11, 1e-11)
+        check_close("MATLAB:LYAP_C64_2", parse_c64(keel_kv["LYAP_C64_2"]), parse_c64(mat_kv["LYAP_C64_2"]), 1e-11, 1e-11)
 
     A3 = np.array([-1.0, 2.0, 0.5, 0.3, -2.0, 1.0, -0.4, 0.2, -3.0]).reshape(3, 3, order="F")
     Q3 = np.array([2.0, 0.5, -0.2, 0.5, 3.0, 0.4, -0.2, 0.4, 1.5]).reshape(3, 3, order="F")
@@ -217,12 +228,14 @@ def main() -> int:
     check_close("SCIPY:LYAP_3", parse_f64(keel_kv["LYAP_3"]), sc_la.solve_continuous_lyapunov(A3, -Q3).ravel(order="F"), 1e-12, 1e-12)
 
     # 2. Gramians & Covariance
-    for k in ["GRAM_C", "GRAM_O", "GRAM_D_C", "COVAR_C_P", "COVAR_C_Q", "COVAR_D_P", "COVAR_D_Q"]:
-        check_close(f"MATLAB:{k}", parse_f64(keel_kv[k]), parse_f64(mat_kv[k]), 1e-11, 1e-11)
+    if has_matlab:
+        for k in ["GRAM_C", "GRAM_O", "GRAM_D_C", "COVAR_C_P", "COVAR_C_Q", "COVAR_D_P", "COVAR_D_Q"]:
+            check_close(f"MATLAB:{k}", parse_f64(keel_kv[k]), parse_f64(mat_kv[k]), 1e-11, 1e-11)
 
     # 3. CARE & DARE (MATLAB + SciPy)
-    for k in ["CARE_MIMO_X", "CARE_MIMO_G", "DARE_X", "DARE_G", "DARE_SING_X", "DARE_SING_G"]:
-        check_close(f"MATLAB:{k}", parse_f64(keel_kv[k]), parse_f64(mat_kv[k]), 1e-9, 1e-9)
+    if has_matlab:
+        for k in ["CARE_MIMO_X", "CARE_MIMO_G", "DARE_X", "DARE_G", "DARE_SING_X", "DARE_SING_G"]:
+            check_close(f"MATLAB:{k}", parse_f64(keel_kv[k]), parse_f64(mat_kv[k]), 1e-9, 1e-9)
 
     Acare = np.array([0.0, -2.0, 1.0, -0.5]).reshape(2, 2, order="F")
     Bcare = np.array([0.0, 1.0, 1.0, 0.5]).reshape(2, 2, order="F")
@@ -235,41 +248,43 @@ def main() -> int:
     Xsing_sp = sc_la.solve_discrete_are(Asing, Bdare, Q2, np.array([[1.0]]))
     check_close("SCIPY:DARE_SING_X", parse_f64(keel_kv["DARE_SING_X"]), Xsing_sp.ravel(order="F"), 1e-10, 1e-10)
 
-    # 4. Pole placement & minreal
-    check_close("MATLAB:ACKER_3", parse_f64(keel_kv["ACKER_3"]), parse_f64(mat_kv["ACKER_3"]), 1e-9, 1e-9)
-    check_close("MATLAB:MINREAL_N", parse_f64(keel_kv["MINREAL_N"]), parse_f64(mat_kv["MINREAL_N"]), 1e-9, 1e-9)
-    check_close("MATLAB:MINREAL_D", parse_f64(keel_kv["MINREAL_D"]), parse_f64(mat_kv["MINREAL_D"]), 1e-9, 1e-9)
+    if has_matlab:
+        # 4. Pole placement & minreal
+        check_close("MATLAB:ACKER_3", parse_f64(keel_kv["ACKER_3"]), parse_f64(mat_kv["ACKER_3"]), 1e-9, 1e-9)
+        check_close("MATLAB:MINREAL_N", parse_f64(keel_kv["MINREAL_N"]), parse_f64(mat_kv["MINREAL_N"]), 1e-9, 1e-9)
+        check_close("MATLAB:MINREAL_D", parse_f64(keel_kv["MINREAL_D"]), parse_f64(mat_kv["MINREAL_D"]), 1e-9, 1e-9)
 
-    # 5. Discretization c2d / d2c
-    for k in ["C2D_ZOH_A", "C2D_ZOH_B",
-              "C2D_FOH_A", "C2D_FOH_B", "C2D_FOH_C", "C2D_FOH_D",
-              "C2D_TUSTIN_A", "C2D_TUSTIN_D",
-              "D2C_ZOH_A", "D2C_ZOH_B",
-              "D2C_TUSTIN_A", "D2C_TUSTIN_B", "D2C_TUSTIN_C", "D2C_TUSTIN_D"]:
-        check_close(f"MATLAB:{k}", parse_f64(keel_kv[k]), parse_f64(mat_kv[k]), 1e-10, 1e-10)
-    # Tustin state-space uses symmetric sqrt(Ts) balancing (B_mat = sqrt(Ts)*B_keel, C_mat = C_keel/sqrt(Ts))
-    # which yields the exact same discrete transfer function C*(zI-A)^-1*B + D.
-    s_ts = np.sqrt(0.1)
-    check_close("MATLAB:C2D_TUSTIN_B_BALANCED", parse_f64(keel_kv["C2D_TUSTIN_B"]) * s_ts,
-                parse_f64(mat_kv["C2D_TUSTIN_B"]), 1e-12, 1e-12)
-    check_close("MATLAB:C2D_TUSTIN_C_BALANCED", parse_f64(keel_kv["C2D_TUSTIN_C"]) / s_ts,
-                parse_f64(mat_kv["C2D_TUSTIN_C"]), 1e-12, 1e-12)
+        # 5. Discretization c2d / d2c
+        for k in ["C2D_ZOH_A", "C2D_ZOH_B",
+                  "C2D_FOH_A", "C2D_FOH_B", "C2D_FOH_C", "C2D_FOH_D",
+                  "C2D_TUSTIN_A", "C2D_TUSTIN_D",
+                  "D2C_ZOH_A", "D2C_ZOH_B",
+                  "D2C_TUSTIN_A", "D2C_TUSTIN_B", "D2C_TUSTIN_C", "D2C_TUSTIN_D"]:
+            check_close(f"MATLAB:{k}", parse_f64(keel_kv[k]), parse_f64(mat_kv[k]), 1e-10, 1e-10)
+        # Tustin state-space uses symmetric sqrt(Ts) balancing (B_mat = sqrt(Ts)*B_keel, C_mat = C_keel/sqrt(Ts))
+        # which yields the exact same discrete transfer function C*(zI-A)^-1*B + D.
+        s_ts = np.sqrt(0.1)
+        check_close("MATLAB:C2D_TUSTIN_B_BALANCED", parse_f64(keel_kv["C2D_TUSTIN_B"]) * s_ts,
+                    parse_f64(mat_kv["C2D_TUSTIN_B"]), 1e-12, 1e-12)
+        check_close("MATLAB:C2D_TUSTIN_C_BALANCED", parse_f64(keel_kv["C2D_TUSTIN_C"]) / s_ts,
+                    parse_f64(mat_kv["C2D_TUSTIN_C"]), 1e-12, 1e-12)
 
-    # 6. Time-domain simulation & step_info
-    check_close("MATLAB:STEP_2ND", parse_f64(keel_kv["STEP_2ND"]), parse_f64(mat_kv["STEP_2ND"]), 1e-10, 1e-10)
-    # stepinfo settling time uses discrete sample vs linear interp; check rise/overshoot/peak/peak_time tight, settling within 1 sample (0.05s)
-    k_si = parse_f64(keel_kv["STEPINFO_2ND"])
-    m_si = parse_f64(mat_kv["STEPINFO_2ND"])
-    check_close("MATLAB:STEPINFO_RISE", np.array([k_si[0]]), np.array([m_si[0]]), 1e-3, 1e-3)
-    check_close("MATLAB:STEPINFO_SETTLE", np.array([k_si[1]]), np.array([m_si[1]]), 0.06, 0.02)
-    check_close("MATLAB:STEPINFO_OVERSHOOT", np.array([k_si[2]]), np.array([m_si[2]]), 1e-9, 1e-9)
-    check_close("MATLAB:STEPINFO_PEAK", np.array([k_si[3]]), np.array([m_si[3]]), 1e-10, 1e-10)
-    check_close("MATLAB:STEPINFO_PEAKTIME", np.array([k_si[4]]), np.array([m_si[4]]), 1e-10, 1e-10)
+        # 6. Time-domain simulation & step_info
+        check_close("MATLAB:STEP_2ND", parse_f64(keel_kv["STEP_2ND"]), parse_f64(mat_kv["STEP_2ND"]), 1e-10, 1e-10)
+        # stepinfo settling time uses discrete sample vs linear interp; check rise/overshoot/peak/peak_time tight, settling within 1 sample (0.05s)
+        k_si = parse_f64(keel_kv["STEPINFO_2ND"])
+        m_si = parse_f64(mat_kv["STEPINFO_2ND"])
+        check_close("MATLAB:STEPINFO_RISE", np.array([k_si[0]]), np.array([m_si[0]]), 1e-3, 1e-3)
+        check_close("MATLAB:STEPINFO_SETTLE", np.array([k_si[1]]), np.array([m_si[1]]), 0.06, 0.02)
+        check_close("MATLAB:STEPINFO_OVERSHOOT", np.array([k_si[2]]), np.array([m_si[2]]), 1e-9, 1e-9)
+        check_close("MATLAB:STEPINFO_PEAK", np.array([k_si[3]]), np.array([m_si[3]]), 1e-10, 1e-10)
+        check_close("MATLAB:STEPINFO_PEAKTIME", np.array([k_si[4]]), np.array([m_si[4]]), 1e-10, 1e-10)
 
-    # 7. Frequency-domain, margins & H-infinity norm
-    for k in ["DAMP_C_WN", "DAMP_C_Z", "DAMP_D_WN", "DAMP_D_Z",
-              "BODE_MAG", "BODE_PH", "NYQ_RE", "NYQ_IM"]:
-        check_close(f"MATLAB:{k}", parse_f64(keel_kv[k]), parse_f64(mat_kv[k]), 1e-10, 1e-10)
+        # 7. Frequency-domain, margins & H-infinity norm
+        for k in ["DAMP_C_WN", "DAMP_C_Z", "DAMP_D_WN", "DAMP_D_Z",
+                  "BODE_MAG", "BODE_PH", "NYQ_RE", "NYQ_IM"]:
+            check_close(f"MATLAB:{k}", parse_f64(keel_kv[k]), parse_f64(mat_kv[k]), 1e-10, 1e-10)
+
     # Exact analytical margins for 5 / (s+1)^3 (MATLAB allmargin uses coarse grid interpolation ~3e-3)
     wcg_exact = np.sqrt(3.0)
     gm_exact = 8.0 / 5.0
@@ -278,8 +293,9 @@ def main() -> int:
     dm_exact = np.radians(pm_exact) / wcp_exact
     am_exact = np.array([gm_exact, wcg_exact, pm_exact, wcp_exact, dm_exact])
     check_close("EXACT:ALLMARGIN", parse_f64(keel_kv["ALLMARGIN"]), am_exact, 1e-10, 1e-10)
-    check_close("MATLAB:ALLMARGIN", parse_f64(keel_kv["ALLMARGIN"]), parse_f64(mat_kv["ALLMARGIN"]), 5e-3, 5e-3)
-    check_close("MATLAB:HINFNORM", parse_f64(keel_kv["HINFNORM"]), parse_f64(mat_kv["HINFNORM"]), 1e-8, 1e-8)
+    if has_matlab:
+        check_close("MATLAB:ALLMARGIN", parse_f64(keel_kv["ALLMARGIN"]), parse_f64(mat_kv["ALLMARGIN"]), 5e-3, 5e-3)
+        check_close("MATLAB:HINFNORM", parse_f64(keel_kv["HINFNORM"]), parse_f64(mat_kv["HINFNORM"]), 1e-8, 1e-8)
 
     print(f"VERIFICATION SUMMARY: {passed} passed, {failed} failed")
     return 0 if failed == 0 else 1

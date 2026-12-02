@@ -1,4 +1,4 @@
-#include "keel/control.h"
+#include "stem/control.h"
 
 #include "control_internal.h"
 #include "keel/arena.h"
@@ -6,7 +6,9 @@
 #include "keel/linalg.h"
 #include "keel/math.h"
 
-namespace keel::control {
+using namespace keel;
+
+namespace stem::control {
 
 namespace {
 
@@ -154,4 +156,4 @@ Error obsv(MatRef<c64> a, MatRef<c64> c, MutMatRef<c64> out, Allocator* alloc) {
     return obsv_impl(a, c, out, alloc);
 }
 
-} // namespace keel::control
+} // namespace stem::control

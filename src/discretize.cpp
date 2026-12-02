@@ -1,4 +1,4 @@
-#include "keel/control.h"
+#include "stem/control.h"
 
 #include "control_internal.h"
 #include "keel/arena.h"
@@ -6,7 +6,9 @@
 #include "keel/linalg.h"
 #include "keel/math.h"
 
-namespace keel::control {
+using namespace keel;
+
+namespace stem::control {
 
 Error c2d_zoh(
     MatRef<f64> a,
@@ -566,4 +568,4 @@ Result<StateSpace> d2c_tustin(
     return out;
 }
 
-} // namespace keel::control
+} // namespace stem::control

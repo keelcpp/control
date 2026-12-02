@@ -1,11 +1,13 @@
-#include "keel/control.h"
+#include "stem/control.h"
 
 #include "control_internal.h"
 #include "keel/arena.h"
 #include "keel/array.h"
 #include "keel/math.h"
 
-namespace keel::control {
+using namespace keel;
+
+namespace stem::control {
 
 namespace {
 
@@ -150,4 +152,4 @@ Error dlyap(MatRef<c64> a, MatRef<c64> q, MutMatRef<c64> x, Allocator* alloc) {
     return dlyap_impl(a, q, x, alloc);
 }
 
-} // namespace keel::control
+} // namespace stem::control

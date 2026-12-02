@@ -1,13 +1,15 @@
-#include "keel/control.h"
+#include "stem/control.h"
 
 #include "control_internal.h"
 #include "keel/arena.h"
 #include "keel/array.h"
 #include "keel/linalg.h"
 #include "keel/math.h"
-#include "keel/poly.h"
+#include "stem/poly.h"
 
-namespace keel::control {
+using namespace keel;
+
+namespace stem::control {
 
 namespace {
 
@@ -216,8 +218,8 @@ Result<TransferFunction> minreal_tf(
     const f64 den_lead = den_s[0];
 
     ArenaTemp scratch = keel::get_scratch(alloc);
-    KEEL_TRY_ASSIGN(const Array<c64> z, keel::poly::roots(num_s, scratch.allocator()));
-    KEEL_TRY_ASSIGN(const Array<c64> p, keel::poly::roots(den_s, scratch.allocator()));
+    KEEL_TRY_ASSIGN(const Array<c64> z, stem::poly::roots(num_s, scratch.allocator()));
+    KEEL_TRY_ASSIGN(const Array<c64> p, stem::poly::roots(den_s, scratch.allocator()));
 
     Array<u8> zused(z.size(), u8{0}, scratch.allocator());
     Array<c64> rem_p(scratch.allocator());
@@ -251,15 +253,15 @@ Result<TransferFunction> minreal_tf(
     }
 
     TransferFunction tf;
-    tf.num = keel::poly::from_roots(rem_z.as_ref(), alloc);
+    tf.num = stem::poly::from_roots(rem_z.as_ref(), alloc);
     for (usize i = 0; i < tf.num.size(); ++i) {
         tf.num[i] *= num_lead;
     }
-    tf.den = keel::poly::from_roots(rem_p.as_ref(), alloc);
+    tf.den = stem::poly::from_roots(rem_p.as_ref(), alloc);
     for (usize i = 0; i < tf.den.size(); ++i) {
         tf.den[i] *= den_lead;
     }
     return tf;
 }
 
-} // namespace keel::control
+} // namespace stem::control

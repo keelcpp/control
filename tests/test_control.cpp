@@ -1,4 +1,4 @@
-#include "keel/control.h"
+#include <stem/control.h>
 
 #include "keel/format.h"
 #include "keel/linalg.h"
@@ -7,7 +7,7 @@
 namespace {
 
 using namespace keel;
-namespace ctl = keel::control;
+namespace ctl = stem::control;
 
 i32 g_failures = 0;
 
@@ -777,7 +777,7 @@ int main(int argc, char** argv) {
     test_hardening_regressions();
 
     if (g_failures == 0) {
-        keel::println("ALL keel::control TESTS PASSED");
+        keel::println("ALL stem::control TESTS PASSED");
         return 0;
     }
     keel::eprintln("TOTAL FAILURES: %d", g_failures);

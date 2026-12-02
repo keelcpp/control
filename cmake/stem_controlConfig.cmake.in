@@ -1,0 +1,14 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(keel)
+find_dependency(stem_poly)
+find_dependency(keel_linalg)
+
+include("${CMAKE_CURRENT_LIST_DIR}/stem_controlTargets.cmake")
+
+if(TARGET stem::stem_control AND NOT TARGET stem::control)
+    add_library(stem::control ALIAS stem::stem_control)
+endif()
+
+check_required_components(stem_control)
